@@ -1,0 +1,1039 @@
+"use client";
+
+import type { FFmpeg } from "@ffmpeg/ffmpeg";
+import type { ExportFps, ExportResolution } from "@/lib/auth/entitlements";
+import type { EditorAspectRatio, EditorProject, EditorShot } from "@/types/studio";
+import {
+  computeTimelineLayout,
+  getShotSourceDuration,
+  getShotSpeed,
+} from "./media-helpers";
+import {
+  buildFfmpegColorFilters,
+  getShotAudioFadeIn,
+  getShotAudioFadeOut,
+  getShotTransitionDuration,
+  getShotTransitionOut,
+} from "./effects";
+import { renderTextOverlayToPngBytes } from "./text-overlay-canvas";
+import {
+  DEFAULT_AUDIO_MIXER_STATE,
+  isTrackSilencedByMixer,
+  type EditorAudioMixerState,
+} from "@/lib/audio/mixer-state";
+
+export interface RenderProjectOptions {
+  resolution: ExportResolution;
+  fps: ExportFps;
+  watermarkText?: string | null;
+  audioMixer?: EditorAudioMixerState;
+  onProgress?: (percent: number, stage: string) => void;
+  signal?: AbortSignal;
+}
+
+export interface RenderProjectInput {
+  project: EditorProject;
+  audioBlobs: Map<string, Blob>;
+  audioDurations?: Map<string, number>;
+  mediaBlobs?: Map<string, Blob>;
+}
+
+export interface VoiceDuckingInterval {
+  startSec: number;
+  endSec: number;
+}
+
+/**
+ * Builds a deterministic FFmpeg volume expression that attenuates BGM
+ * during active voiceover intervals without relying on sidechaincompress.
+ */
+export function buildAutoDuckingVolumeFilter(
+  intervals: VoiceDuckingInterval[],
+  duckingLevel: number
+): string | null {
+  if (intervals.length === 0) return null;
+  const clampedLevel = Math.min(0.5, Math.max(0.1, duckingLevel));
+  const cond = intervals
+    .map(
+      (iv) =>
+        `between(t,${Math.max(0, iv.startSec).toFixed(2)},${Math.max(
+          iv.startSec + 0.05,
+          iv.endSec
+        ).toFixed(2)})`
+    )
+    .join("+");
+  return `volume='if(${cond},${clampedLevel.toFixed(2)},1)':eval=frame`;
+}
+
+const RESOLUTION_DIMENSIONS: Record<
+  EditorAspectRatio,
+  Record<ExportResolution, { width: number; height: number }>
+> = {
+  "16:9": {
+    "720p": { width: 1280, height: 720 },
+    "1080p": { width: 1920, height: 1080 },
+    "4k": { width: 3840, height: 2160 },
+  },
+  "9:16": {
+    "720p": { width: 720, height: 1280 },
+    "1080p": { width: 1080, height: 1920 },
+    "4k": { width: 2160, height: 3840 },
+  },
+};
+
+function getExtensionFromMime(mimeType: string | undefined, fallback: string): string {
+  const mime = (mimeType || "").toLowerCase();
+  if (mime.includes("png")) return "png";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
+  if (mime.includes("webp")) return "webp";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("mp4")) return "mp4";
+  if (mime.includes("wav")) return "wav";
+  if (mime.includes("mpeg") || mime.includes("mp3")) return "mp3";
+  if (mime.includes("m4a") || mime.includes("aac")) return "m4a";
+  if (mime.includes("ogg")) return "ogg";
+  return fallback;
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("ยกเลิกการเรนเดอร์โดยผู้ใช้", "AbortError");
+  }
+}
+
+/**
+ * Renders a sleek semi-transparent Thai watermark pill onto an offscreen HTML5 Canvas
+ * and exports PNG bytes for FFmpeg `overlay=W-w-24:H-h-24`.
+ * Avoids FFmpeg.wasm `drawtext` missing-font failures completely.
+ */
+export async function createWatermarkPng(
+  text: string,
+  videoWidth: number,
+  videoHeight: number
+): Promise<Uint8Array | null> {
+  const clean = text.trim();
+  if (!clean) return null;
+
+  const baseDim = Math.min(videoWidth, videoHeight);
+  const fontPx = Math.max(16, Math.round(baseDim * 0.028));
+  const padX = Math.round(fontPx * 0.75);
+  const padY = Math.round(fontPx * 0.42);
+
+  const measureCanvas = document.createElement("canvas");
+  const mCtx = measureCanvas.getContext("2d");
+  if (!mCtx) return null;
+
+  const fontSpec = `600 ${fontPx}px "Noto Sans Thai", "Inter", system-ui, sans-serif`;
+  mCtx.font = fontSpec;
+  const textWidth = Math.ceil(mCtx.measureText(clean).width);
+
+  const pillW = Math.min(videoWidth - 48, textWidth + padX * 2);
+  const pillH = Math.ceil(fontPx * 1.4 + padY * 2);
+  const radius = Math.round(pillH * 0.42);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = pillW;
+  canvas.height = pillH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, pillW, pillH);
+
+  // Translucent dark pill (~0.68 opacity)
+  ctx.fillStyle = "rgba(10, 14, 22, 0.68)";
+  ctx.beginPath();
+  ctx.moveTo(radius, 0);
+  ctx.lineTo(pillW - radius, 0);
+  ctx.quadraticCurveTo(pillW, 0, pillW, radius);
+  ctx.lineTo(pillW, pillH - radius);
+  ctx.quadraticCurveTo(pillW, pillH, pillW - radius, pillH);
+  ctx.lineTo(radius, pillH);
+  ctx.quadraticCurveTo(0, pillH, 0, pillH - radius);
+  ctx.lineTo(0, radius);
+  ctx.quadraticCurveTo(0, 0, radius, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  ctx.lineWidth = Math.max(1, Math.round(fontPx * 0.06));
+  ctx.stroke();
+
+  ctx.font = fontSpec;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(clean, Math.round(pillW / 2), Math.round(pillH / 2));
+
+  const blob = await new Promise<Blob | null>((resolve) => {
+    canvas.toBlob((b) => resolve(b), "image/png");
+  });
+  if (!blob) return null;
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function toThaiRenderError(error: unknown): Error {
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return new Error("ยกเลิกการเรนเดอร์วิดีโอแล้ว");
+  }
+  if (error instanceof Error) {
+    const msg = error.message || "";
+    if (msg.includes("ยกเลิก")) return error;
+    if (msg.includes("memory") || msg.includes("OOM") || msg.includes("allocation")) {
+      return new Error(
+        "หน่วยความจำเบราว์เซอร์ไม่เพียงพอสำหรับความละเอียดนี้ กรุณาลองลดความละเอียดเป็น 720p หรือ 1080p"
+      );
+    }
+    if (msg.includes("fetch") || msg.includes("Failed to fetch")) {
+      return new Error(
+        "ไม่สามารถโหลดไฟล์วิดีโอหรือ FFmpeg Core ได้ กรุณาตรวจสอบว่าไฟล์สื่อยังใช้งานได้และลองใหม่อีกครั้ง"
+      );
+    }
+    return new Error(`เกิดข้อผิดพลาดระหว่างเรนเดอร์วิดีโอ: ${msg}`);
+  }
+  return new Error("เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุระหว่างเรนเดอร์วิดีโอ");
+}
+
+class LocalVideoRenderEngine {
+  private ffmpeg: FFmpeg | null = null;
+  private loadingPromise: Promise<FFmpeg> | null = null;
+
+  private async ensureLoaded(
+    onProgress?: (percent: number, stage: string) => void,
+    signal?: AbortSignal
+  ): Promise<FFmpeg> {
+    assertNotAborted(signal);
+    if (this.ffmpeg && this.ffmpeg.loaded) {
+      return this.ffmpeg;
+    }
+
+    if (this.loadingPromise) {
+      return this.loadingPromise;
+    }
+
+    this.loadingPromise = (async () => {
+      onProgress?.(3, "กำลังโหลดเอนจิน FFmpeg (โหมดทำงานในเครื่อง)...");
+      const [{ FFmpeg: FFmpegClass }, { toBlobURL }] = await Promise.all([
+        import("@ffmpeg/ffmpeg"),
+        import("@ffmpeg/util"),
+      ]);
+
+      assertNotAborted(signal);
+
+      const instance = new FFmpegClass();
+      const baseOrigin = window.location.origin;
+
+      const coreURL = await toBlobURL(
+        `${baseOrigin}/ffmpeg/ffmpeg-core.js`,
+        "text/javascript"
+      );
+      const wasmURL = await toBlobURL(
+        `${baseOrigin}/ffmpeg/ffmpeg-core.wasm`,
+        "application/wasm"
+      );
+
+      try {
+        await instance.load({ coreURL, wasmURL }, { signal });
+      } finally {
+        URL.revokeObjectURL(coreURL);
+        URL.revokeObjectURL(wasmURL);
+      }
+
+      this.ffmpeg = instance;
+      onProgress?.(10, "โหลด FFmpeg สำเร็จ พร้อมเริ่มตัดต่อ");
+      return instance;
+    })();
+
+    try {
+      return await this.loadingPromise;
+    } catch (err) {
+      this.ffmpeg = null;
+      throw err;
+    } finally {
+      this.loadingPromise = null;
+    }
+  }
+
+  private resetInstance(): void {
+    if (this.ffmpeg) {
+      try {
+        this.ffmpeg.terminate();
+      } catch {
+        // Ignore terminate errors
+      }
+      this.ffmpeg = null;
+    }
+  }
+
+  private async resolveShotBytes(
+    shot: EditorShot,
+    mediaBlobs?: Map<string, Blob>
+  ): Promise<{ bytes: Uint8Array; ext: string }> {
+    const { fetchFile } = await import("@ffmpeg/util");
+
+    if (shot.mediaType === "image") {
+      if (shot.imageBlob) {
+        const bytes = await fetchFile(shot.imageBlob);
+        return { bytes, ext: getExtensionFromMime(shot.imageBlob.type, "png") };
+      }
+      if (shot.thumbnailDataUrl) {
+        const bytes = await fetchFile(shot.thumbnailDataUrl);
+        return { bytes, ext: "png" };
+      }
+      throw new Error(`ไม่พบไฟล์ภาพสำหรับช็อต "${shot.title}"`);
+    }
+
+    if (shot.videoBlob) {
+      const bytes = await fetchFile(shot.videoBlob);
+      return { bytes, ext: getExtensionFromMime(shot.videoBlob.type, "mp4") };
+    }
+
+    if (shot.mediaAssetId && mediaBlobs?.has(shot.mediaAssetId)) {
+      const blob = mediaBlobs.get(shot.mediaAssetId)!;
+      const bytes = await fetchFile(blob);
+      return { bytes, ext: getExtensionFromMime(blob.type, "mp4") };
+    }
+
+    if (shot.videoUrlFallback) {
+      const bytes = await fetchFile(shot.videoUrlFallback);
+      return { bytes, ext: "mp4" };
+    }
+
+    throw new Error(`ไม่พบไฟล์วิดีโอสำหรับช็อต "${shot.title}"`);
+  }
+
+  public async renderProject(
+    input: RenderProjectInput,
+    options: RenderProjectOptions
+  ): Promise<Blob> {
+    const { project, audioBlobs, audioDurations, mediaBlobs } = input;
+    const {
+      resolution,
+      fps,
+      watermarkText = null,
+      audioMixer = DEFAULT_AUDIO_MIXER_STATE,
+      onProgress,
+      signal,
+    } = options;
+
+    const { items: timelineItems, totalDurationSec } = computeTimelineLayout(
+      project.shots
+    );
+
+    if (timelineItems.length === 0) {
+      throw new Error("ยังไม่มีช็อตวิดีโอในโปรเจกต์ กรุณาเพิ่มคลิปอย่างน้อย 1 ช็อตก่อนส่งออก");
+    }
+
+    const tempFiles: string[] = [];
+    let ffmpeg: FFmpeg | null = null;
+    const onAbort = () => {
+      this.resetInstance();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      ffmpeg = await this.ensureLoaded(onProgress, signal);
+      const { fetchFile } = await import("@ffmpeg/util");
+      const { width, height } = RESOLUTION_DIMENSIONS[project.aspectRatio][resolution];
+
+      // Step 1: Trim + speed + frameFit + color filters + fade-black + Thai PNG overlay per shot
+      const segmentFiles: string[] = [];
+      for (let i = 0; i < timelineItems.length; i++) {
+        assertNotAborted(signal);
+        const item = timelineItems[i];
+        const { shot, effectiveDurationSec } = item;
+        const shotLabel = `ช็อตที่ ${i + 1}/${timelineItems.length} (${shot.title})`;
+
+        const basePercent = 10 + Math.round((i / timelineItems.length) * 52);
+        onProgress?.(basePercent, `กำลังประมวลผล ${shotLabel}...`);
+
+        const { bytes, ext } = await this.resolveShotBytes(shot, mediaBlobs);
+        const inFile = `in_shot_${i}.${ext}`;
+        const segFile = `seg_shot_${i}.mp4`;
+        tempFiles.push(inFile, segFile);
+
+        await ffmpeg.writeFile(inFile, bytes, { signal });
+
+        // Optional Thai text overlay rendered to transparent PNG via HTML5 Canvas
+        let overlayPngFile: string | null = null;
+        if (shot.textOverlay?.text?.trim()) {
+          const pngBytes = await renderTextOverlayToPngBytes(
+            shot.textOverlay,
+            width,
+            height
+          );
+          if (pngBytes) {
+            overlayPngFile = `overlay_shot_${i}.png`;
+            tempFiles.push(overlayPngFile);
+            await ffmpeg.writeFile(overlayPngFile, pngBytes, { signal });
+          }
+        }
+
+        const speed = getShotSpeed(shot);
+        const sourceDur = getShotSourceDuration(shot);
+        const trimStart = Math.max(0, shot.trimStartSec).toFixed(3);
+        const sourceTrimDur = Math.max(0.1, sourceDur).toFixed(3);
+        const outDur = Math.max(0.1, effectiveDurationSec);
+
+        // Video filter chain (supports Frame Fit: contain / cover / blur-bg)
+        const frameFit = shot.frameFit ?? "contain";
+        const preSpeedFilters: string[] = [];
+        if (Math.abs(speed - 1) > 0.001) {
+          preSpeedFilters.push(`setpts=PTS/${speed.toFixed(4)}`);
+        }
+
+        const postFilters: string[] = [...buildFfmpegColorFilters(shot)];
+
+        // Fade-in from black if previous shot faded out to black
+        if (i > 0) {
+          const prevShot = timelineItems[i - 1].shot;
+          if (getShotTransitionOut(prevShot) === "fade-black") {
+            const fadeInDur = Math.min(
+              getShotTransitionDuration(prevShot),
+              outDur * 0.45
+            );
+            if (fadeInDur >= 0.1) {
+              postFilters.push(`fade=t=in:st=0:d=${fadeInDur.toFixed(3)}`);
+            }
+          }
+        }
+
+        // Fade-out to black if this shot uses fade-black
+        if (getShotTransitionOut(shot) === "fade-black") {
+          const fadeOutDur = Math.min(
+            getShotTransitionDuration(shot),
+            outDur * 0.45
+          );
+          if (fadeOutDur >= 0.1) {
+            const fadeStart = Math.max(0, outDur - fadeOutDur);
+            postFilters.push(
+              `fade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeOutDur.toFixed(3)}`
+            );
+          }
+        }
+
+        const buildVideoFilterGraph = (pngInputIdx: number | null): {
+          isComplex: boolean;
+          vfString: string;
+          videoMap: string;
+        } => {
+          const postStr = postFilters.length > 0 ? `,${postFilters.join(",")}` : "";
+
+          if (frameFit === "blur-bg") {
+            const preStr =
+              preSpeedFilters.length > 0 ? `${preSpeedFilters.join(",")},` : "";
+            const baseGraph =
+              `[0:v]${preStr}split[bg][fg];` +
+              `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=20:5,eq=brightness=-0.08[bgb];` +
+              `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs];` +
+              `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=${fps}${postStr}[vbase]`;
+            if (pngInputIdx !== null) {
+              return {
+                isComplex: true,
+                vfString: `${baseGraph};[vbase][${pngInputIdx}:v]overlay=0:0:format=auto[vout]`,
+                videoMap: "[vout]",
+              };
+            }
+            return {
+              isComplex: true,
+              vfString: baseGraph,
+              videoMap: "[vbase]",
+            };
+          }
+
+          const scaleFilter =
+            frameFit === "cover"
+              ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps}`
+              : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=${fps}`;
+
+          const linear = [...preSpeedFilters, scaleFilter, ...postFilters].join(",");
+          if (pngInputIdx !== null) {
+            return {
+              isComplex: true,
+              vfString: `[0:v]${linear}[vbase];[vbase][${pngInputIdx}:v]overlay=0:0:format=auto[vout]`,
+              videoMap: "[vout]",
+            };
+          }
+          return {
+            isComplex: false,
+            vfString: linear,
+            videoMap: "0:v:0",
+          };
+        };
+
+        const isImageShot = shot.mediaType === "image";
+
+        // Audio filter chain (respects track mute/solo + master mute + shot mute)
+        const v1Silenced = isTrackSilencedByMixer("v1Audio", audioMixer);
+        const wantOriginalAudio =
+          !isImageShot && !v1Silenced && !shot.muted && shot.volume > 0;
+        const afChain: string[] = [];
+        if (wantOriginalAudio) {
+          const vol = Math.min(2, Math.max(0, shot.volume)).toFixed(2);
+          afChain.push(`volume=${vol}`);
+          if (Math.abs(speed - 1) > 0.001) {
+            afChain.push(`atempo=${speed.toFixed(4)}`);
+          }
+          const fadeInAudio = Math.min(getShotAudioFadeIn(shot), outDur * 0.48);
+          if (fadeInAudio > 0.05) {
+            afChain.push(`afade=t=in:st=0:d=${fadeInAudio.toFixed(3)}`);
+          }
+          const fadeOutAudio = Math.min(getShotAudioFadeOut(shot), outDur * 0.48);
+          if (fadeOutAudio > 0.05) {
+            const audioFadeStart = Math.max(0, outDur - fadeOutAudio);
+            afChain.push(
+              `afade=t=out:st=${audioFadeStart.toFixed(3)}:d=${fadeOutAudio.toFixed(3)}`
+            );
+          }
+          afChain.push("aresample=async=1");
+        }
+
+        let exitCode = 1;
+        if (wantOriginalAudio) {
+          const args: string[] = [
+            "-ss",
+            trimStart,
+            "-t",
+            sourceTrimDur,
+            "-i",
+            inFile,
+          ];
+
+          const vGraph = buildVideoFilterGraph(overlayPngFile ? 1 : null);
+          if (overlayPngFile) {
+            args.push("-i", overlayPngFile);
+          }
+
+          if (vGraph.isComplex) {
+            args.push(
+              "-filter_complex",
+              `${vGraph.vfString};[0:a]${afChain.join(",")}[aout]`,
+              "-map",
+              vGraph.videoMap,
+              "-map",
+              "[aout]"
+            );
+          } else {
+            args.push(
+              "-vf",
+              vGraph.vfString,
+              "-af",
+              afChain.join(","),
+              "-map",
+              "0:v:0",
+              "-map",
+              "0:a:0"
+            );
+          }
+
+          args.push(
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+            "-t",
+            outDur.toFixed(3),
+            segFile
+          );
+
+          exitCode = await ffmpeg.exec(args, -1, { signal });
+        }
+
+        // Fallback when shot is muted, is an image shot, OR source video has no audio stream -> synthesize silent stereo track via anullsrc
+        if (exitCode !== 0) {
+          assertNotAborted(signal);
+          const silentArgs: string[] = isImageShot
+            ? [
+                "-loop",
+                "1",
+                "-t",
+                outDur.toFixed(3),
+                "-i",
+                inFile,
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=44100",
+              ]
+            : [
+                "-ss",
+                trimStart,
+                "-t",
+                sourceTrimDur,
+                "-i",
+                inFile,
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=stereo:sample_rate=44100",
+              ];
+
+          const silentVGraph = buildVideoFilterGraph(overlayPngFile ? 2 : null);
+          if (overlayPngFile) {
+            silentArgs.push("-i", overlayPngFile);
+          }
+
+          if (silentVGraph.isComplex) {
+            silentArgs.push(
+              "-filter_complex",
+              silentVGraph.vfString,
+              "-map",
+              silentVGraph.videoMap,
+              "-map",
+              "1:a:0"
+            );
+          } else {
+            silentArgs.push(
+              "-vf",
+              silentVGraph.vfString,
+              "-map",
+              "0:v:0",
+              "-map",
+              "1:a:0"
+            );
+          }
+
+          silentArgs.push(
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-b:a",
+            "128k",
+            "-t",
+            outDur.toFixed(3),
+            segFile
+          );
+
+          const silentCode = await ffmpeg.exec(silentArgs, -1, { signal });
+          if (silentCode !== 0) {
+            throw new Error(`ไม่สามารถประมวลผล${shotLabel}ได้`);
+          }
+        }
+
+        segmentFiles.push(segFile);
+        // Free raw input and overlay PNG immediately to reduce WASM RAM footprint
+        try {
+          await ffmpeg.deleteFile(inFile);
+        } catch {
+          // ignore
+        }
+        if (overlayPngFile) {
+          try {
+            await ffmpeg.deleteFile(overlayPngFile);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      // Step 2: Concatenate all normalized segments (with xfade for dissolve/slide-left when present)
+      assertNotAborted(signal);
+      onProgress?.(66, "กำลังเชื่อมต่อช็อตวิดีโอและทรานซิชัน...");
+
+      let concatVideoFile = segmentFiles[0];
+      const adjustedStarts: number[] = timelineItems.map((it) => it.timelineStartSec);
+      let adjustedTotalDurationSec = totalDurationSec;
+
+      if (segmentFiles.length > 1) {
+        const hasXfadeTransition = timelineItems.slice(0, -1).some((it) => {
+          const t = getShotTransitionOut(it.shot);
+          return t === "dissolve" || t === "slide-left";
+        });
+
+        let xfadeSucceeded = false;
+        if (hasXfadeTransition) {
+          const xfadeOutput = "concat_xfade.mp4";
+          tempFiles.push(xfadeOutput);
+
+          const xfadeArgs: string[] = [];
+          for (const seg of segmentFiles) {
+            xfadeArgs.push("-i", seg);
+          }
+
+          const vFilters: string[] = [];
+          const aFilters: string[] = [];
+          let currentV = "[0:v]";
+          let currentA = "[0:a]";
+          let accumulatedDur = timelineItems[0].effectiveDurationSec;
+          const candidateStarts: number[] = [0];
+
+          for (let i = 0; i < segmentFiles.length - 1; i++) {
+            const shotA = timelineItems[i].shot;
+            const durA = timelineItems[i].effectiveDurationSec;
+            const durB = timelineItems[i + 1].effectiveDurationSec;
+            const transType = getShotTransitionOut(shotA);
+
+            const isXfade = transType === "dissolve" || transType === "slide-left";
+            const requestedDur = isXfade ? getShotTransitionDuration(shotA) : 0.04;
+            const maxSafeDur = Math.min(durA, durB) * 0.39;
+            const d = isXfade
+              ? Math.min(requestedDur, maxSafeDur)
+              : Math.min(0.04, maxSafeDur);
+
+            const effectiveOverlap = d >= 0.04 ? d : 0.02;
+            const offset = Math.max(0.05, accumulatedDur - effectiveOverlap);
+            const ffTrans =
+              transType === "slide-left"
+                ? "slideleft"
+                : "fade";
+
+            const nextV = i === segmentFiles.length - 2 ? "[vxf]" : `[vx${i}]`;
+            const nextA = i === segmentFiles.length - 2 ? "[axf]" : `[ax${i}]`;
+
+            vFilters.push(
+              `${currentV}[${i + 1}:v]xfade=transition=${ffTrans}:duration=${effectiveOverlap.toFixed(3)}:offset=${offset.toFixed(3)}${nextV}`
+            );
+            aFilters.push(
+              `${currentA}[${i + 1}:a]acrossfade=d=${effectiveOverlap.toFixed(3)}${nextA}`
+            );
+
+            currentV = nextV;
+            currentA = nextA;
+            candidateStarts.push(offset);
+            accumulatedDur = offset + durB;
+          }
+
+          xfadeArgs.push(
+            "-filter_complex",
+            `${vFilters.join(";")};${aFilters.join(";")}`,
+            "-map",
+            "[vxf]",
+            "-map",
+            "[axf]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            "-b:a",
+            "192k",
+            xfadeOutput
+          );
+
+          const xfadeCode = await ffmpeg.exec(xfadeArgs, -1, { signal });
+          if (xfadeCode === 0) {
+            concatVideoFile = xfadeOutput;
+            xfadeSucceeded = true;
+            for (let i = 0; i < candidateStarts.length; i++) {
+              adjustedStarts[i] = candidateStarts[i];
+            }
+            adjustedTotalDurationSec = accumulatedDur;
+          }
+        }
+
+        if (!xfadeSucceeded) {
+          const concatListFile = "concat_list.txt";
+          concatVideoFile = "concat_base.mp4";
+          tempFiles.push(concatListFile, concatVideoFile);
+
+          const listContent = segmentFiles.map((f) => `file '${f}'`).join("\n");
+          await ffmpeg.writeFile(concatListFile, listContent, { signal });
+
+          const concatCode = await ffmpeg.exec(
+            [
+              "-f",
+              "concat",
+              "-safe",
+              "0",
+              "-i",
+              concatListFile,
+              "-c",
+              "copy",
+              concatVideoFile,
+            ],
+            -1,
+            { signal }
+          );
+
+          if (concatCode !== 0) {
+            throw new Error("ไม่สามารถต่อคลิปวิดีโอเข้าด้วยกันได้");
+          }
+        }
+      }
+
+      // Step 3: Collect voiceovers + BGM/SFX tracks to mix
+      interface AudioOverlaySpec {
+        fileName: string;
+        trackKind: "voice" | "bgm" | "sfx";
+        delayMs: number;
+        trimStartSec: number;
+        trimEndSec?: number;
+        volume: number;
+        loop?: boolean;
+        loopTargetDurationSec?: number;
+      }
+
+      const overlays: AudioOverlaySpec[] = [];
+      const voiceDuckIntervals: VoiceDuckingInterval[] = [];
+
+      const voiceSilenced = isTrackSilencedByMixer("a1Voice", audioMixer);
+      for (let i = 0; i < timelineItems.length; i++) {
+        if (voiceSilenced) break;
+        const item = timelineItems[i];
+        const { shot } = item;
+        const shotStartSec = adjustedStarts[i] ?? item.timelineStartSec;
+        if (!shot.voiceAssetId || shot.voiceVolume <= 0) continue;
+        const blob = audioBlobs.get(shot.voiceAssetId);
+        if (!blob) continue;
+
+        const ext = getExtensionFromMime(blob.type, "mp3");
+        const fileName = `voice_shot_${i}.${ext}`;
+        tempFiles.push(fileName);
+        await ffmpeg.writeFile(fileName, await fetchFile(blob), { signal });
+
+        const voiceStartSec = shotStartSec + Math.max(0, shot.voiceOffsetSec);
+        const voiceDurSec =
+          audioDurations?.get(shot.voiceAssetId) || item.effectiveDurationSec;
+        voiceDuckIntervals.push({
+          startSec: voiceStartSec,
+          endSec: voiceStartSec + Math.max(0.2, voiceDurSec),
+        });
+
+        overlays.push({
+          fileName,
+          trackKind: "voice",
+          delayMs: Math.max(0, Math.round(voiceStartSec * 1000)),
+          trimStartSec: 0,
+          volume: Math.min(2, Math.max(0, shot.voiceVolume)),
+        });
+      }
+
+      for (let i = 0; i < project.bgmTracks.length; i++) {
+        const track = project.bgmTracks[i];
+        const trackKey = track.trackType === "sfx" ? "a3Sfx" : "a2Bgm";
+        if (isTrackSilencedByMixer(trackKey, audioMixer)) continue;
+        if (track.muted || track.volume <= 0) continue;
+        const blob = audioBlobs.get(track.audioAssetId);
+        if (!blob) continue;
+
+        const ext = getExtensionFromMime(blob.type, "mp3");
+        const fileName = `track_audio_${i}.${ext}`;
+        tempFiles.push(fileName);
+        await ffmpeg.writeFile(fileName, await fetchFile(blob), { signal });
+
+        const isLoop = Boolean(track.loop);
+        const startSec = Math.max(0, track.startTimeSec);
+        const loopTargetDur = isLoop
+          ? Math.max(
+              0.2,
+              Math.max(
+                track.trimEndSec - track.trimStartSec,
+                adjustedTotalDurationSec - startSec
+              )
+            )
+          : undefined;
+
+        overlays.push({
+          fileName,
+          trackKind: track.trackType,
+          delayMs: Math.max(0, Math.round(startSec * 1000)),
+          trimStartSec: isLoop ? 0 : Math.max(0, track.trimStartSec),
+          trimEndSec:
+            !isLoop && track.trimEndSec > track.trimStartSec
+              ? track.trimEndSec
+              : undefined,
+          volume: Math.min(2, Math.max(0, track.volume)),
+          loop: isLoop,
+          loopTargetDurationSec: loopTargetDur,
+        });
+      }
+
+      const hasWatermark = Boolean(watermarkText && watermarkText.trim().length > 0);
+      let finalFile = concatVideoFile;
+
+      if (overlays.length > 0 || hasWatermark) {
+        assertNotAborted(signal);
+        onProgress?.(
+          80,
+          overlays.length > 0
+            ? `กำลังผสมเสียงพากย์และเพลงประกอบ (${overlays.length} แทร็ก)...`
+            : "กำลังประทับลายน้ำและประกอบไฟล์ MP4..."
+        );
+
+        finalFile = "out_final.mp4";
+        tempFiles.push(finalFile);
+
+        // Render watermark to transparent PNG via HTML5 Canvas (no drawtext font issues)
+        let watermarkFile: string | null = null;
+        if (hasWatermark && watermarkText) {
+          const wmBytes = await createWatermarkPng(watermarkText, width, height);
+          if (wmBytes) {
+            watermarkFile = "watermark.png";
+            tempFiles.push(watermarkFile);
+            await ffmpeg.writeFile(watermarkFile, wmBytes, { signal });
+          }
+        }
+
+        const args: string[] = ["-i", concatVideoFile];
+        let nextInputIdx = 1;
+        let watermarkInputIdx: number | null = null;
+
+        if (watermarkFile) {
+          args.push("-i", watermarkFile);
+          watermarkInputIdx = nextInputIdx;
+          nextInputIdx += 1;
+        }
+
+        const overlayInputIndices: number[] = [];
+        for (const ov of overlays) {
+          if (ov.loop) {
+            args.push("-stream_loop", "-1");
+          }
+          args.push("-i", ov.fileName);
+          overlayInputIndices.push(nextInputIdx);
+          nextInputIdx += 1;
+        }
+
+        const filterParts: string[] = [];
+        const audioMixLabels: string[] = [];
+
+        if (watermarkInputIdx !== null) {
+          filterParts.push(
+            `[0:v][${watermarkInputIdx}:v]overlay=W-w-24:H-h-24:format=auto[vwm]`
+          );
+        }
+
+        if (overlays.length > 0) {
+          filterParts.push(
+            "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0]"
+          );
+          audioMixLabels.push("[a0]");
+
+          overlays.forEach((ov, idx) => {
+            const inputIdx = overlayInputIndices[idx];
+            const chain: string[] = [];
+            if (ov.loop && ov.loopTargetDurationSec) {
+              const targetDur = ov.loopTargetDurationSec;
+              chain.push(`atrim=0:${targetDur.toFixed(3)}`);
+              chain.push("asetpts=PTS-STARTPTS");
+              if (targetDur > 1.2) {
+                const fadeOutStart = Math.max(0, targetDur - 0.5);
+                chain.push(`afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.5`);
+              }
+            } else if (ov.trimStartSec > 0 || ov.trimEndSec !== undefined) {
+              const endPart =
+                ov.trimEndSec !== undefined ? `:end=${ov.trimEndSec.toFixed(3)}` : "";
+              chain.push(`atrim=start=${ov.trimStartSec.toFixed(3)}${endPart}`);
+              chain.push("asetpts=PTS-STARTPTS");
+            }
+            chain.push("aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo");
+            chain.push(`volume=${ov.volume.toFixed(2)}`);
+            if (ov.delayMs > 0) {
+              chain.push(`adelay=${ov.delayMs}|${ov.delayMs}`);
+            }
+            if (
+              project.autoDucking &&
+              ov.trackKind === "bgm" &&
+              voiceDuckIntervals.length > 0
+            ) {
+              const duckFilter = buildAutoDuckingVolumeFilter(
+                voiceDuckIntervals,
+                project.duckingLevel ?? 0.25
+              );
+              if (duckFilter) {
+                chain.push(duckFilter);
+              }
+            }
+            const label = `ao${inputIdx}`;
+            filterParts.push(`[${inputIdx}:a]${chain.join(",")}[${label}]`);
+            audioMixLabels.push(`[${label}]`);
+          });
+
+          filterParts.push(
+            `${audioMixLabels.join("")}amix=inputs=${audioMixLabels.length}:duration=first:dropout_transition=0:normalize=0[aout]`
+          );
+        }
+
+        if (filterParts.length > 0) {
+          args.push("-filter_complex", filterParts.join(";"));
+        }
+
+        if (watermarkInputIdx !== null) {
+          args.push(
+            "-map",
+            "[vwm]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p"
+          );
+        } else {
+          args.push("-map", "0:v:0", "-c:v", "copy");
+        }
+
+        if (overlays.length > 0) {
+          args.push("-map", "[aout]", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k");
+        } else {
+          args.push("-map", "0:a:0", "-c:a", "copy");
+        }
+
+        args.push(
+          "-t",
+          Math.max(0.1, adjustedTotalDurationSec).toFixed(3),
+          "-movflags",
+          "+faststart",
+          finalFile
+        );
+
+        const mixCode = await ffmpeg.exec(args, -1, { signal });
+        if (mixCode !== 0) {
+          throw new Error("ไม่สามารถผสมเสียงและประกอบไฟล์ MP4 ขั้นสุดท้ายได้");
+        }
+      }
+
+      assertNotAborted(signal);
+      onProgress?.(94, "กำลังจัดเตรียมไฟล์ MP4 สำหรับดาวน์โหลด...");
+
+      const rawData = await ffmpeg.readFile(finalFile, undefined, { signal });
+      const bytes =
+        rawData instanceof Uint8Array
+          ? new Uint8Array(rawData)
+          : new TextEncoder().encode(rawData);
+
+      onProgress?.(100, "เรนเดอร์เสร็จสมบูรณ์ พร้อมดาวน์โหลด!");
+      return new Blob([bytes.buffer], { type: "video/mp4" });
+    } catch (error) {
+      throw toThaiRenderError(error);
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      if (ffmpeg && ffmpeg.loaded) {
+        for (const file of new Set(tempFiles)) {
+          try {
+            await ffmpeg.deleteFile(file);
+          } catch {
+            // File may already be deleted or never created
+          }
+        }
+      }
+    }
+  }
+}
+
+export const renderEngine = new LocalVideoRenderEngine();

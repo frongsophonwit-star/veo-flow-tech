@@ -1,0 +1,183 @@
+rules_version = '2';
+
+// ===============================================================
+// Shared Firebase Project Notice (`veotech-techflow`)
+// ===============================================================
+//
+// IMPORTANT: This app shares the Firebase project `veotech-techflow` with a
+// sibling app that already owns `match /users/{userId}`.
+//
+// To avoid collisions, this app namespaces its user profile collection to
+// `veoflow_users` (`match /veoflow_users/{userId}`).
+//
+// When deploying rules to `veotech-techflow`, APPEND this
+// `match /veoflow_users/{userId}` block (and its helper/validator functions)
+// alongside the existing sibling app rules — NEVER overwrite or remove
+// `match /users/{userId}`.
+//
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: veoflow_users
+// Document ID: {userId} (must match Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, 1..128 chars, must equal userId / request.auth.uid)
+//   - email: string (required, immutable by client, valid email format, <= 320 chars)
+//   - displayName: string (required, 1..100 chars) - user display name
+//   - photoURL: string | null (optional/nullable, http(s):// URL, <= 2048 chars) - avatar URL
+//   - role: string (required, immutable by client, enum: 'user' | 'owner'; must be 'user' on client create)
+//   - plan: string (required, immutable by client, enum: 'free' | 'pro'; must be 'free' on client create)
+//   - credits: int (required, immutable by client, >= 0; must be 0 on client create)
+//   - createdAt: timestamp | int (required, immutable, Firestore Timestamp or positive epoch ms)
+//   - updatedAt: timestamp | int (required, Firestore Timestamp or positive epoch ms)
+//
+// Privileged mutations (role/plan elevation, credit grants, and account deletion
+// via /api/auth/delete-account) are performed exclusively server-side via the
+// Firebase Admin SDK, which bypasses client Security Rules.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the resource path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify uid field matches the authenticated user on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Ensure uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string length bounds
+    function validStringLength(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate email format with upper length bound
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 320 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validate nullable HTTP(S) URL with upper length bound
+    function isValidNullableUrl(url) {
+      return url == null ||
+        (url is string &&
+         url.size() <= 2048 &&
+         (url.matches('^https://.*') || url.matches('^http://.*')));
+    }
+
+    // Validate Firestore Timestamp or positive integer epoch milliseconds
+    function isValidTimestampOrMillis(value) {
+      return value is timestamp || (value is int && value > 0);
+    }
+
+    // ===============================================================
+    // Domain Validators (called in BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      return hasRequiredFields([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'plan',
+          'credits',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'role',
+          'plan',
+          'credits',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        validStringLength(data.uid, 1, 128) &&
+        data.uid == userId &&
+        isValidEmail(data.email) &&
+        validStringLength(data.displayName, 1, 100) &&
+        (!('photoURL' in data) || isValidNullableUrl(data.photoURL)) &&
+        data.role in ['user', 'owner'] &&
+        data.plan in ['free', 'pro'] &&
+        data.credits is int &&
+        data.credits >= 0 &&
+        isValidTimestampOrMillis(data.createdAt) &&
+        isValidTimestampOrMillis(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /veoflow_users/{userId} {
+      // Strictly limit PII read access to the document owner
+      allow read: if isOwner(userId);
+
+      // Users may only initialize their own profile with non-privileged defaults
+      allow create: if isOwner(userId) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, userId) &&
+        request.resource.data.role == 'user' &&
+        request.resource.data.plan == 'free' &&
+        request.resource.data.credits == 0;
+
+      // Users may only update safe profile fields; privileged & immutable fields stay locked
+      allow update: if isOwner(userId) &&
+        uidNotModified() &&
+        isValidUser(request.resource.data, userId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'updatedAt'
+        ]);
+
+      // Account deletion executes exclusively via server Admin API (/api/auth/delete-account)
+      allow delete: if false;
+    }
+
+    // Default deny on all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

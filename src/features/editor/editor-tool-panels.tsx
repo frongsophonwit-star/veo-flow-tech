@@ -1,0 +1,1352 @@
+"use client";
+
+import * as React from "react";
+import {
+  Gauge,
+  Maximize,
+  Mic,
+  Repeat,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  Square,
+  Trash2,
+  Type,
+  Upload,
+  Volume2,
+  VolumeX,
+  Wand2,
+  X,
+} from "lucide-react";
+import { createAudioAsset } from "@/lib/db/database";
+import {
+  formatDurationShort,
+  getShotEffectiveDuration,
+  getShotSpeed,
+  probeAudioDuration,
+} from "@/lib/video/media-helpers";
+import {
+  DEFAULT_TEXT_OVERLAY,
+  FILTER_PRESETS,
+  getShotAudioFadeIn,
+  getShotAudioFadeOut,
+  getShotBrightness,
+  getShotContrast,
+  getShotFilterPreset,
+  getShotSaturation,
+  getShotTransitionDuration,
+  getShotTransitionOut,
+  SPEED_OPTIONS,
+  TRANSITION_OPTIONS,
+} from "@/lib/video/effects";
+import {
+  SoundCatalogBrowser,
+  type AddAudioTrackOptions,
+} from "@/features/audio/sound-catalog-browser";
+import type {
+  AudioAsset,
+  EditorShot,
+  EditorTrackAudio,
+  ShotFrameFit,
+  ShotTextOverlay,
+  TextOverlayFontSize,
+  TextOverlayPosition,
+} from "@/types/studio";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
+
+function EmptyShotNotice({ message }: { message: string }) {
+  return (
+    <div className="py-8 text-center space-y-1.5">
+      <Scissors className="h-6 w-6 text-slate-600 mx-auto" />
+      <p className="text-sm font-medium text-slate-300">ยังไม่ได้เลือกช็อต</p>
+      <p className="text-xs text-slate-500">{message}</p>
+    </div>
+  );
+}
+
+// ============================================================================
+// 1. Trim + Speed Panel (optionally includes Transition for Desktop)
+// ============================================================================
+
+export function TrimSpeedPanel({
+  selectedShot,
+  shotIndex,
+  includeTransition = false,
+  onUpdateShot,
+  onSplitShot,
+}: {
+  selectedShot: EditorShot | null;
+  shotIndex: number;
+  includeTransition?: boolean;
+  onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
+  onSplitShot?: (shotId: string) => void;
+}) {
+  if (!selectedShot) {
+    return (
+      <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อตัดหัว-ท้าย ปรับความเร็ว หรือแบ่งครึ่งคลิป" />
+    );
+  }
+
+  const effectiveDur = getShotEffectiveDuration(selectedShot);
+  const currentSpeed = getShotSpeed(selectedShot);
+
+  const clampTrimStart = (val: number) => {
+    const maxStart = Math.max(0, selectedShot.trimEndSec - 0.2);
+    const next = Math.round(Math.max(0, Math.min(val, maxStart)) * 10) / 10;
+    onUpdateShot(selectedShot.id, { trimStartSec: next });
+  };
+
+  const clampTrimEnd = (val: number) => {
+    const minEnd = Math.min(
+      selectedShot.durationSec,
+      selectedShot.trimStartSec + 0.2
+    );
+    const next =
+      Math.round(Math.max(minEnd, Math.min(val, selectedShot.durationSec)) * 10) /
+      10;
+    onUpdateShot(selectedShot.id, { trimEndSec: next });
+  };
+
+  return (
+    <div className="space-y-3.5">
+      {/* Shot Title */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-xs font-medium text-slate-300">
+            ชื่อช็อต (#{shotIndex + 1})
+          </label>
+          <Badge variant="secondary">
+            ความยาวจริง: {formatDurationShort(effectiveDur)}
+          </Badge>
+        </div>
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={selectedShot.title}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, { title: e.target.value })
+            }
+            className="flex-1 h-10 lg:h-9 rounded-lg border border-slate-700 bg-slate-950/90 px-3 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          {onSplitShot && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="h-10 lg:h-9 shrink-0"
+              disabled={effectiveDur < 0.4}
+              onClick={() => onSplitShot(selectedShot.id)}
+              title="แบ่งครึ่งช็อตนี้เป็น 2 ช็อต"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              แบ่งครึ่ง
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Trim Controls */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            <Scissors className="h-3.5 w-3.5 text-blue-400" />
+            ตัดหัว-ท้ายคลิป (Trim)
+          </span>
+          <span className="text-[11px] font-mono text-slate-400">
+            ต้นฉบับ {selectedShot.durationSec.toFixed(1)} วิ
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>จุดเริ่มต้น</span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                step={0.1}
+                min={0}
+                max={Math.max(0, selectedShot.trimEndSec - 0.1)}
+                value={Number(selectedShot.trimStartSec.toFixed(1))}
+                onChange={(e) => clampTrimStart(parseFloat(e.target.value) || 0)}
+                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
+              />
+              <span>วิ</span>
+            </div>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.1, selectedShot.durationSec)}
+            step={0.1}
+            value={selectedShot.trimStartSec}
+            onChange={(e) => clampTrimStart(parseFloat(e.target.value))}
+            className="w-full accent-blue-500"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>จุดสิ้นสุด</span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                step={0.1}
+                min={Math.min(
+                  selectedShot.durationSec,
+                  selectedShot.trimStartSec + 0.1
+                )}
+                max={selectedShot.durationSec}
+                value={Number(selectedShot.trimEndSec.toFixed(1))}
+                onChange={(e) =>
+                  clampTrimEnd(
+                    parseFloat(e.target.value) || selectedShot.durationSec
+                  )
+                }
+                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
+              />
+              <span>วิ</span>
+            </div>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.1, selectedShot.durationSec)}
+            step={0.1}
+            value={selectedShot.trimEndSec}
+            onChange={(e) => clampTrimEnd(parseFloat(e.target.value))}
+            className="w-full accent-blue-500"
+          />
+        </div>
+      </div>
+
+      {/* 1-Click Frame Fit (พอดีกรอบ / เต็มจอ / พื้นหลังเบลอ) */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-2">
+        <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <Maximize className="h-3.5 w-3.5 text-blue-400" />
+          การจัดวางกรอบภาพ (Frame Fit)
+        </span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { id: "contain", label: "พอดีกรอบ" },
+              { id: "cover", label: "เต็มจอ" },
+              { id: "blur-bg", label: "พื้นหลังเบลอ" },
+            ] as { id: ShotFrameFit; label: string }[]
+          ).map((opt) => {
+            const active = (selectedShot.frameFit ?? "contain") === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() =>
+                  onUpdateShot(selectedShot.id, { frameFit: opt.id })
+                }
+                className={cn(
+                  "min-h-9 lg:min-h-8 rounded-lg border px-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  active
+                    ? "border-blue-400 bg-blue-600/25 text-blue-100"
+                    : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
+                )}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Speed Control */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            <Gauge className="h-3.5 w-3.5 text-cyan-400" />
+            ความเร็วคลิป (Speed)
+          </span>
+          <span className="text-xs font-mono text-cyan-300">
+            {currentSpeed}x
+          </span>
+        </div>
+        <div className="grid grid-cols-6 gap-1.5">
+          {SPEED_OPTIONS.map((spd) => {
+            const active = Math.abs(currentSpeed - spd) < 0.01;
+            return (
+              <button
+                key={spd}
+                type="button"
+                onClick={() => onUpdateShot(selectedShot.id, { speed: spd })}
+                className={cn(
+                  "min-h-10 lg:min-h-8 rounded-lg border text-xs font-mono font-semibold transition-colors cursor-pointer",
+                  active
+                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                    : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
+                )}
+              >
+                {spd}x
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {includeTransition && (
+        <TransitionPanel
+          selectedShot={selectedShot}
+          onUpdateShot={onUpdateShot}
+        />
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 2. Transition Panel
+// ============================================================================
+
+export function TransitionPanel({
+  selectedShot,
+  onUpdateShot,
+}: {
+  selectedShot: EditorShot | null;
+  onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
+}) {
+  if (!selectedShot) {
+    return (
+      <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อตั้งค่าทรานซิชันท้ายช็อต" />
+    );
+  }
+
+  const transitionOut = getShotTransitionOut(selectedShot);
+  const transitionDur = getShotTransitionDuration(selectedShot);
+
+  return (
+    <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <Wand2 className="h-3.5 w-3.5 text-purple-400" />
+          ทรานซิชันท้ายช็อต (Transition Out)
+        </span>
+        {transitionOut !== "none" && (
+          <span className="text-[11px] font-mono text-purple-300">
+            {transitionDur.toFixed(1)} วิ
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {TRANSITION_OPTIONS.map((opt) => {
+          const active = transitionOut === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() =>
+                onUpdateShot(selectedShot.id, { transitionOut: opt.id })
+              }
+              className={cn(
+                "min-h-10 lg:min-h-8 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer",
+                active
+                  ? "border-purple-400 bg-purple-600/25 text-purple-100"
+                  : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
+              )}
+            >
+              {opt.labelTh}
+            </button>
+          );
+        })}
+      </div>
+
+      {transitionOut !== "none" && (
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>ระยะเวลาทรานซิชัน</span>
+            <span className="font-mono text-slate-200">
+              {transitionDur.toFixed(1)} วิ
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.3}
+            max={1.0}
+            step={0.1}
+            value={transitionDur}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, {
+                transitionDurationSec: parseFloat(e.target.value),
+              })
+            }
+            className="w-full accent-purple-400"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
+// 3. Shot Audio + Live Thai Mic Voiceover + Audio Fade Panel
+// ============================================================================
+
+export function ShotAudioPanel({
+  selectedShot,
+  shotIndex,
+  audioAssets,
+  onUpdateShot,
+}: {
+  selectedShot: EditorShot | null;
+  shotIndex: number;
+  audioAssets: AudioAsset[];
+  onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
+}) {
+  const [isUploadingVoice, setIsUploadingVoice] = React.useState(false);
+  const [isRecording, setIsRecording] = React.useState(false);
+  const [recordElapsedSec, setRecordElapsedSec] = React.useState(0);
+  const [micError, setMicError] = React.useState<string | null>(null);
+
+  const voiceInputRef = React.useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = React.useRef<MediaStream | null>(null);
+  const chunksRef = React.useRef<Blob[]>([]);
+  const timerRef = React.useRef<number | null>(null);
+  const recordingShotIdRef = React.useRef<string | null>(null);
+  const recordingShotIndexRef = React.useRef<number>(shotIndex);
+
+  const voiceAssets = React.useMemo(() => {
+    const voices = audioAssets.filter((a) => a.category === "voice");
+    const others = audioAssets.filter((a) => a.category !== "voice");
+    return [...voices, ...others];
+  }, [audioAssets]);
+
+  const cleanupRecorder = React.useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      cleanupRecorder();
+    };
+  }, [cleanupRecorder]);
+
+  if (!selectedShot) {
+    return (
+      <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อปรับระดับเสียง เฟดเสียง หรืออัดเสียงพากย์ไทย" />
+    );
+  }
+
+  const fadeInSec = getShotAudioFadeIn(selectedShot);
+  const fadeOutSec = getShotAudioFadeOut(selectedShot);
+
+  const handleUploadVoiceForShot = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsUploadingVoice(true);
+    setMicError(null);
+    try {
+      const durationSec = await probeAudioDuration(file);
+      const cleanName = file.name.replace(/\.[^/.]+$/, "");
+      const created = await createAudioAsset({
+        name: cleanName || file.name,
+        category: "voice",
+        mimeType: file.type || "audio/mpeg",
+        durationSec,
+        blob: file,
+      });
+      onUpdateShot(selectedShot.id, {
+        voiceAssetId: created.id,
+        voiceOffsetSec: 0,
+        voiceVolume: selectedShot.voiceVolume > 0 ? selectedShot.voiceVolume : 1,
+      });
+    } finally {
+      setIsUploadingVoice(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleStartRecording = async () => {
+    setMicError(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setMicError("เบราว์เซอร์นี้ไม่รองรับการอัดเสียงจากไมโครโฟน");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      chunksRef.current = [];
+      recordingShotIdRef.current = selectedShot.id;
+      recordingShotIndexRef.current = shotIndex;
+
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          chunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const finalMime = recorder.mimeType || "audio/webm";
+        const recordedBlob = new Blob(chunksRef.current, { type: finalMime });
+        const targetShotId = recordingShotIdRef.current;
+        const targetIdx = recordingShotIndexRef.current;
+        cleanupRecorder();
+        setIsRecording(false);
+
+        if (recordedBlob.size === 0 || !targetShotId) return;
+
+        const probedDur = await probeAudioDuration(recordedBlob);
+        const nowLabel = new Date().toLocaleTimeString("th-TH", {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+        const created = await createAudioAsset({
+          name: `เสียงพากย์ ช็อต #${targetIdx + 1} (${nowLabel})`,
+          category: "voice",
+          mimeType: finalMime,
+          durationSec: probedDur > 0 ? probedDur : Math.max(0.5, recordElapsedSec),
+          blob: recordedBlob,
+        });
+
+        onUpdateShot(targetShotId, {
+          voiceAssetId: created.id,
+          voiceOffsetSec: 0,
+          voiceVolume: 1,
+        });
+      };
+
+      mediaRecorderRef.current = recorder;
+      setRecordElapsedSec(0);
+      setIsRecording(true);
+      recorder.start(200);
+
+      timerRef.current = window.setInterval(() => {
+        setRecordElapsedSec((sec) => sec + 1);
+      }, 1000);
+    } catch {
+      cleanupRecorder();
+      setIsRecording(false);
+      setMicError(
+        "ไม่สามารถเข้าถึงไมโครโฟนได้ กรุณาอนุญาตสิทธิ์ไมโครโฟนในเบราว์เซอร์"
+      );
+    }
+  };
+
+  const handleStopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupRecorder();
+      setIsRecording(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3.5">
+      {/* Original Clip Volume & Audio Fade */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            {selectedShot.muted ? (
+              <VolumeX className="h-3.5 w-3.5 text-red-400" />
+            ) : (
+              <Volume2 className="h-3.5 w-3.5 text-blue-400" />
+            )}
+            เสียงต้นฉบับของคลิป
+          </span>
+          <Button
+            type="button"
+            variant={selectedShot.muted ? "destructive" : "secondary"}
+            size="sm"
+            className="h-8 px-2.5 text-xs"
+            onClick={() =>
+              onUpdateShot(selectedShot.id, { muted: !selectedShot.muted })
+            }
+          >
+            {selectedShot.muted ? "ปิดเสียงอยู่" : "ปิดเสียง"}
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="range"
+            min={0}
+            max={2}
+            step={0.05}
+            disabled={selectedShot.muted}
+            value={selectedShot.volume}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, {
+                volume: parseFloat(e.target.value),
+              })
+            }
+            className="flex-1 accent-blue-500"
+          />
+          <span className="text-xs font-mono text-slate-300 w-11 text-right">
+            {Math.round(selectedShot.volume * 100)}%
+          </span>
+        </div>
+
+        {/* Audio Fade In / Fade Out */}
+        <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-800/80">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>เฟดเสียงเข้า</span>
+              <span className="font-mono text-slate-200">
+                {fadeInSec.toFixed(1)} วิ
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              disabled={selectedShot.muted}
+              value={fadeInSec}
+              onChange={(e) =>
+                onUpdateShot(selectedShot.id, {
+                  audioFadeInSec: parseFloat(e.target.value),
+                })
+              }
+              className="w-full accent-blue-400"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>เฟดเสียงออก</span>
+              <span className="font-mono text-slate-200">
+                {fadeOutSec.toFixed(1)} วิ
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              disabled={selectedShot.muted}
+              value={fadeOutSec}
+              onChange={(e) =>
+                onUpdateShot(selectedShot.id, {
+                  audioFadeOutSec: parseFloat(e.target.value),
+                })
+              }
+              className="w-full accent-blue-400"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Per-Shot Thai Voiceover + Live Mic Record */}
+      <div className="rounded-lg border border-blue-500/25 bg-blue-950/15 p-3 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-blue-200 flex items-center gap-1.5">
+            <Mic className="h-3.5 w-3.5 text-blue-400" />
+            เสียงพากย์ไทยประจำช็อต
+          </span>
+          {selectedShot.voiceAssetId && (
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateShot(selectedShot.id, {
+                  voiceAssetId: undefined,
+                  voiceOffsetSec: 0,
+                })
+              }
+              className="text-[11px] text-slate-400 hover:text-red-400 flex items-center gap-0.5 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+              ถอดเสียงพากย์
+            </button>
+          )}
+        </div>
+
+        {/* Live Mic Record Button */}
+        <div className="flex flex-wrap items-center gap-2">
+          {isRecording ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="flex-1 min-h-10 lg:min-h-9 animate-pulse"
+              onClick={handleStopRecording}
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              หยุดอัดเสียง ({String(Math.floor(recordElapsedSec / 60)).padStart(2, "0")}:
+              {String(recordElapsedSec % 60).padStart(2, "0")})
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              className="flex-1 min-h-10 lg:min-h-9 bg-rose-600 hover:bg-rose-500 text-white"
+              onClick={() => void handleStartRecording()}
+            >
+              <Mic className="h-3.5 w-3.5" />
+              อัดเสียงพากย์
+            </Button>
+          )}
+
+          <input
+            ref={voiceInputRef}
+            type="file"
+            accept=".mp3,.wav,.m4a,.webm,audio/*"
+            onChange={handleUploadVoiceForShot}
+            className="hidden"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="min-h-10 lg:min-h-9 shrink-0"
+            disabled={isUploadingVoice || isRecording}
+            onClick={() => voiceInputRef.current?.click()}
+          >
+            <Upload className="h-3.5 w-3.5" />
+            {isUploadingVoice ? "..." : "อัปโหลด"}
+          </Button>
+        </div>
+
+        {micError && <p className="text-xs text-red-400">{micError}</p>}
+
+        {/* Select existing voice asset */}
+        <select
+          aria-label="เลือกเสียงพากย์จากคลังเสียง"
+          value={selectedShot.voiceAssetId ?? ""}
+          onChange={(e) =>
+            onUpdateShot(selectedShot.id, {
+              voiceAssetId: e.target.value || undefined,
+            })
+          }
+          className="w-full h-10 lg:h-9 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        >
+          <option value="">-- เลือกไฟล์เสียงพากย์ที่มีอยู่ --</option>
+          {voiceAssets.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} ({formatDurationShort(a.durationSec)})
+            </option>
+          ))}
+        </select>
+
+        {selectedShot.voiceAssetId && (
+          <div className="space-y-2.5 pt-1">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>ดีเลย์เริ่มพูด</span>
+                <span className="font-mono">
+                  +{selectedShot.voiceOffsetSec.toFixed(1)} วิ
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, getShotEffectiveDuration(selectedShot))}
+                step={0.1}
+                value={selectedShot.voiceOffsetSec}
+                onChange={(e) =>
+                  onUpdateShot(selectedShot.id, {
+                    voiceOffsetSec: parseFloat(e.target.value),
+                  })
+                }
+                className="w-full accent-blue-400"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-xs text-slate-300">
+                <span>ระดับเสียงพากย์</span>
+                <span className="font-mono">
+                  {Math.round(selectedShot.voiceVolume * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={2}
+                step={0.05}
+                value={selectedShot.voiceVolume}
+                onChange={(e) =>
+                  onUpdateShot(selectedShot.id, {
+                    voiceVolume: parseFloat(e.target.value),
+                  })
+                }
+                className="w-full accent-blue-400"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 4. Color Filters & Adjustments Panel
+// ============================================================================
+
+export function EffectsPanel({
+  selectedShot,
+  onUpdateShot,
+}: {
+  selectedShot: EditorShot | null;
+  onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
+}) {
+  if (!selectedShot) {
+    return (
+      <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อใส่ฟิลเตอร์สี ปรับแสง คอนทราสต์ และความสดสี" />
+    );
+  }
+
+  const activePreset = getShotFilterPreset(selectedShot);
+  const brightness = getShotBrightness(selectedShot);
+  const contrast = getShotContrast(selectedShot);
+  const saturation = getShotSaturation(selectedShot);
+
+  const handleReset = () => {
+    onUpdateShot(selectedShot.id, {
+      filterPreset: "none",
+      brightness: 0,
+      contrast: 1,
+      saturation: 1,
+    });
+  };
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+          พรีเซ็ตโทนสี (Color Filter)
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs text-slate-400"
+          onClick={handleReset}
+        >
+          <RotateCcw className="h-3 w-3" />
+          รีเซ็ตสี
+        </Button>
+      </div>
+
+      {/* Filter Preset Grid */}
+      <div className="grid grid-cols-4 sm:grid-cols-4 gap-2">
+        {FILTER_PRESETS.map((preset) => {
+          const active = activePreset === preset.id;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() =>
+                onUpdateShot(selectedShot.id, { filterPreset: preset.id })
+              }
+              className={cn(
+                "rounded-lg border p-1.5 flex flex-col items-center gap-1.5 transition-all cursor-pointer",
+                active
+                  ? "border-blue-400 bg-blue-600/20 text-white ring-1 ring-blue-400/40"
+                  : "border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              )}
+            >
+              <div
+                className={cn(
+                  "w-full h-6 rounded-md bg-gradient-to-br",
+                  preset.swatchClass
+                )}
+              />
+              <span className="text-[11px] font-medium truncate max-w-full">
+                {preset.labelTh}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Fine Adjustments */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span>ความสว่าง (Brightness)</span>
+            <span className="font-mono">
+              {brightness > 0 ? `+${Math.round(brightness * 100)}` : Math.round(brightness * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-0.5}
+            max={0.5}
+            step={0.05}
+            value={brightness}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, {
+                brightness: parseFloat(e.target.value),
+              })
+            }
+            className="w-full accent-amber-400"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span>คอนทราสต์ (Contrast)</span>
+            <span className="font-mono">{Math.round(contrast * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0.5}
+            max={1.5}
+            step={0.05}
+            value={contrast}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, {
+                contrast: parseFloat(e.target.value),
+              })
+            }
+            className="w-full accent-amber-400"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span>ความอิ่มสี (Saturation)</span>
+            <span className="font-mono">{Math.round(saturation * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={2}
+            step={0.05}
+            value={saturation}
+            onChange={(e) =>
+              onUpdateShot(selectedShot.id, {
+                saturation: parseFloat(e.target.value),
+              })
+            }
+            className="w-full accent-amber-400"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 5. Thai Text / Subtitle Overlay Panel
+// ============================================================================
+
+const COLOR_SWATCHES = [
+  "#ffffff",
+  "#fde047",
+  "#38bdf8",
+  "#4ade80",
+  "#fb7185",
+  "#f97316",
+];
+
+export function TextOverlayPanel({
+  selectedShot,
+  onUpdateShot,
+}: {
+  selectedShot: EditorShot | null;
+  onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
+}) {
+  if (!selectedShot) {
+    return (
+      <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อเพิ่มข้อความหรือซับไตเติลภาษาไทย" />
+    );
+  }
+
+  const overlay: ShotTextOverlay = {
+    ...DEFAULT_TEXT_OVERLAY,
+    ...(selectedShot.textOverlay ?? {}),
+  };
+
+  const patchOverlay = (patch: Partial<ShotTextOverlay>) => {
+    const next: ShotTextOverlay = { ...overlay, ...patch };
+    onUpdateShot(selectedShot.id, {
+      textOverlay: next.text.trim().length > 0 || patch.text !== undefined ? next : undefined,
+    });
+  };
+
+  return (
+    <div className="space-y-3.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+          <Type className="h-3.5 w-3.5 text-sky-400" />
+          ข้อความ / ซับไตเติลภาษาไทย
+        </span>
+        {overlay.text.trim() && (
+          <button
+            type="button"
+            onClick={() => onUpdateShot(selectedShot.id, { textOverlay: undefined })}
+            className="text-[11px] text-slate-400 hover:text-red-400 flex items-center gap-0.5 cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+            ล้างข้อความ
+          </button>
+        )}
+      </div>
+
+      <textarea
+        rows={2}
+        placeholder="พิมพ์ข้อความภาษาไทยที่ต้องการแสดงบนช็อตนี้..."
+        value={overlay.text}
+        onChange={(e) => patchOverlay({ text: e.target.value })}
+        className="w-full rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"
+      />
+
+      {/* Position */}
+      <div className="space-y-1.5">
+        <span className="text-[11px] font-medium text-slate-400">ตำแหน่งข้อความ</span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { id: "top", label: "ด้านบน" },
+              { id: "center", label: "ตรงกลาง" },
+              { id: "bottom", label: "ด้านล่าง" },
+            ] as { id: TextOverlayPosition; label: string }[]
+          ).map((pos) => (
+            <button
+              key={pos.id}
+              type="button"
+              onClick={() => patchOverlay({ position: pos.id })}
+              className={cn(
+                "min-h-9 rounded-lg border text-xs font-medium transition-colors cursor-pointer",
+                overlay.position === pos.id
+                  ? "border-sky-400 bg-sky-600/25 text-sky-100"
+                  : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
+              )}
+            >
+              {pos.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Font Size */}
+      <div className="space-y-1.5">
+        <span className="text-[11px] font-medium text-slate-400">ขนาดตัวอักษร</span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              { id: "sm", label: "เล็ก" },
+              { id: "md", label: "กลาง" },
+              { id: "lg", label: "ใหญ่" },
+            ] as { id: TextOverlayFontSize; label: string }[]
+          ).map((sz) => (
+            <button
+              key={sz.id}
+              type="button"
+              onClick={() => patchOverlay({ fontSize: sz.id })}
+              className={cn(
+                "min-h-9 rounded-lg border text-xs font-medium transition-colors cursor-pointer",
+                overlay.fontSize === sz.id
+                  ? "border-sky-400 bg-sky-600/25 text-sky-100"
+                  : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
+              )}
+            >
+              {sz.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Text Color & Box Opacity */}
+      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-300">สีตัวอักษร</span>
+          <div className="flex items-center gap-1.5">
+            {COLOR_SWATCHES.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                aria-label={`เลือกสี ${hex}`}
+                onClick={() => patchOverlay({ color: hex })}
+                className={cn(
+                  "h-6 w-6 rounded-full border-2 cursor-pointer transition-transform",
+                  overlay.color.toLowerCase() === hex
+                    ? "border-blue-400 scale-110"
+                    : "border-slate-700"
+                )}
+                style={{ backgroundColor: hex }}
+              />
+            ))}
+            <input
+              type="color"
+              aria-label="เลือกสีตัวอักษรเพิ่มเติม"
+              value={overlay.color}
+              onChange={(e) => patchOverlay({ color: e.target.value })}
+              className="h-6 w-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-xs text-slate-300">
+            <span>ความเข้มกล่องพื้นหลัง</span>
+            <span className="font-mono">
+              {Math.round(overlay.bgOpacity * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={overlay.bgOpacity}
+            onChange={(e) =>
+              patchOverlay({ bgOpacity: parseFloat(e.target.value) })
+            }
+            className="w-full accent-sky-400"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// 6. BGM & Built-in SFX Manager Panel
+// ============================================================================
+
+export function BgmSfxPanel({
+  audioAssets,
+  bgmTracks,
+  currentTimeSec = 0,
+  autoDucking = false,
+  duckingLevel = 0.25,
+  onUpdateAutoDucking,
+  onAddBgmTrack,
+  onUpdateBgmTrack,
+  onDeleteBgmTrack,
+}: {
+  audioAssets: AudioAsset[];
+  bgmTracks: EditorTrackAudio[];
+  currentTimeSec?: number;
+  autoDucking?: boolean;
+  duckingLevel?: number;
+  onUpdateAutoDucking?: (patch: {
+    autoDucking?: boolean;
+    duckingLevel?: number;
+  }) => void;
+  onAddBgmTrack: (audioAsset: AudioAsset, options?: AddAudioTrackOptions) => void;
+  onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
+  onDeleteBgmTrack: (trackId: string) => void;
+}) {
+  const audioMap = React.useMemo(
+    () => new Map(audioAssets.map((a) => [a.id, a])),
+    [audioAssets]
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* Auto-Ducking Control */}
+      {onUpdateAutoDucking && (
+        <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-3 space-y-2.5">
+          <label className="flex items-center justify-between gap-2 cursor-pointer">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-emerald-200">
+                หรี่เพลงอัตโนมัติเมื่อมีเสียงพูด
+              </div>
+              <div className="text-[10px] text-slate-400">
+                ลดความดังเพลง BGM อัตโนมัติช่วงที่มีเสียงพากย์ (Auto-Ducking)
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={autoDucking}
+              onChange={(e) =>
+                onUpdateAutoDucking({ autoDucking: e.target.checked })
+              }
+              className="accent-emerald-500 h-4 w-4 shrink-0 cursor-pointer"
+            />
+          </label>
+
+          {autoDucking && (
+            <div className="space-y-1 pt-1 border-t border-emerald-500/20">
+              <div className="flex items-center justify-between text-[11px] text-emerald-200">
+                <span>ระดับความดังเพลงขณะพูด</span>
+                <span className="font-mono">
+                  {Math.round(duckingLevel * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.15}
+                max={0.5}
+                step={0.05}
+                value={Math.min(0.5, Math.max(0.15, duckingLevel))}
+                onChange={(e) =>
+                  onUpdateAutoDucking({
+                    duckingLevel: parseFloat(e.target.value),
+                  })
+                }
+                className="w-full accent-emerald-400"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 24-Sound Copyright-Free Catalog + Local Uploads */}
+      <SoundCatalogBrowser
+        mode="editor"
+        compact
+        audioAssets={audioAssets}
+        currentTimeSec={currentTimeSec}
+        onAddTrackToTimeline={onAddBgmTrack}
+      />
+
+      {/* Active BGM / SFX Tracks on Timeline */}
+      <div className="space-y-2 pt-2 border-t border-slate-800">
+        <span className="text-xs font-semibold text-slate-300">
+          แทร็กเพลง / SFX ที่ใช้งานอยู่ ({bgmTracks.length})
+        </span>
+        {bgmTracks.length === 0 ? (
+          <p className="text-xs text-slate-500 text-center py-4 rounded-lg border border-dashed border-slate-800">
+            ยังไม่มีแทร็ก BGM / SFX ในไทม์ไลน์
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {bgmTracks.map((track) => {
+              const asset = audioMap.get(track.audioAssetId);
+              return (
+                <div
+                  key={track.id}
+                  className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-100 truncate">
+                        {asset?.name ?? "ไม่พบไฟล์เสียง"}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400">
+                        {track.trackType.toUpperCase()} · เริ่มที่{" "}
+                        {track.startTimeSec.toFixed(1)} วิ
+                        {track.loop ? " · วนลูปเต็มคลิป" : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant={track.loop ? "default" : "ghost"}
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() =>
+                          onUpdateBgmTrack(track.id, { loop: !track.loop })
+                        }
+                        aria-label={track.loop ? "ปิดการวนลูป" : "เปิดวนลูปเต็มคลิป"}
+                        title={track.loop ? "วนลูปเต็มคลิปอยู่" : "เปิดวนลูปเต็มคลิป"}
+                      >
+                        <Repeat className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={track.muted ? "destructive" : "ghost"}
+                        size="icon"
+                        className="h-8 w-8"
+                        onClick={() =>
+                          onUpdateBgmTrack(track.id, { muted: !track.muted })
+                        }
+                        aria-label={track.muted ? "เปิดเสียงแทร็ก" : "ปิดเสียงแทร็ก"}
+                      >
+                        {track.muted ? (
+                          <VolumeX className="h-3.5 w-3.5" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-slate-400 hover:text-red-400"
+                        onClick={() => onDeleteBgmTrack(track.id)}
+                        aria-label="ลบแทร็กเสียง"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">เริ่มที่ (วิ)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0}
+                        value={Number(track.startTimeSec.toFixed(1))}
+                        onChange={(e) =>
+                          onUpdateBgmTrack(track.id, {
+                            startTimeSec: Math.max(
+                              0,
+                              parseFloat(e.target.value) || 0
+                            ),
+                          })
+                        }
+                        className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2 font-mono text-xs text-slate-100"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400">
+                        ความดัง ({Math.round(track.volume * 100)}%)
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        value={track.volume}
+                        onChange={(e) =>
+                          onUpdateBgmTrack(track.id, {
+                            volume: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full mt-1.5 accent-emerald-500"
+                      />
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
