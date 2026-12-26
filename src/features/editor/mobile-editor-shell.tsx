@@ -16,6 +16,7 @@ import {
   Menu,
   Mic,
   Music,
+  Play,
   Plus,
   Redo2,
   Scissors,
@@ -27,11 +28,16 @@ import {
   Undo2,
   Upload,
   Volume2,
+  VolumeX,
   Wand2,
   X,
 } from "lucide-react";
-import { createAudioAsset } from "@/lib/db/database";
+import { createAudioAsset, deleteAudioAsset } from "@/lib/db/database";
 import { probeAudioDuration } from "@/lib/video/media-helpers";
+import {
+  computeVoiceOffsetForShot,
+  filterVoiceAssetsOnly,
+} from "@/lib/audio/audio-sync";
 import { NAV_ITEMS } from "@/components/layout/nav-items";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLanguage } from "@/lib/i18n/language-context";
@@ -294,6 +300,96 @@ export function MobileEditorShell({
     "cards" | "timeline"
   >(workspacePrefs.uiMode === "pro" ? "timeline" : "cards");
   const [dockSubmenu, setDockSubmenu] = React.useState<"root" | "audio">("root");
+
+  // Keep mobile bottom bar strictly locked on Audio Sub-Bar while ANY audio sheet is open
+  React.useEffect(() => {
+    if (
+      activeSheet === "bgm" ||
+      activeSheet === "sfx" ||
+      activeSheet === "voice" ||
+      activeSheet === "volume" ||
+      activeSheet === "audio"
+    ) {
+      setDockSubmenu("audio");
+    }
+  }, [activeSheet]);
+
+  const voiceOnlyAssets = React.useMemo(
+    () => filterVoiceAssetsOnly(audioAssets),
+    [audioAssets]
+  );
+
+  const [previewingVoiceId, setPreviewingVoiceId] = React.useState<
+    string | null
+  >(null);
+  const voicePreviewElRef = React.useRef<HTMLAudioElement | null>(null);
+  const voicePreviewUrlRef = React.useRef<string | null>(null);
+  const voiceUploadInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const stopVoicePreview = React.useCallback(() => {
+    if (voicePreviewElRef.current) {
+      voicePreviewElRef.current.pause();
+      voicePreviewElRef.current.removeAttribute("src");
+    }
+    if (voicePreviewUrlRef.current) {
+      URL.revokeObjectURL(voicePreviewUrlRef.current);
+      voicePreviewUrlRef.current = null;
+    }
+    setPreviewingVoiceId(null);
+  }, []);
+
+  React.useEffect(() => {
+    return () => stopVoicePreview();
+  }, [stopVoicePreview]);
+
+  const handleToggleVoicePreview = (asset: AudioAsset) => {
+    if (previewingVoiceId === asset.id) {
+      stopVoicePreview();
+      return;
+    }
+    stopVoicePreview();
+    const url = URL.createObjectURL(asset.blob);
+    voicePreviewUrlRef.current = url;
+    const el = new Audio(url);
+    voicePreviewElRef.current = el;
+    el.onended = () => stopVoicePreview();
+    el.onerror = () => stopVoicePreview();
+    setPreviewingVoiceId(asset.id);
+    void el.play().catch(() => stopVoicePreview());
+  };
+
+  const handleUploadVoiceFile = async (file: File) => {
+    if (!selectedShot) {
+      showDockToast("กรุณาเพิ่มคลิปวิดีโอก่อนปรับแต่ง");
+      return;
+    }
+    try {
+      const dur = await probeAudioDuration(file);
+      const cleanName = file.name.replace(/\.[^/.]+$/, "") || "เสียงพากย์อัปโหลด";
+      const created = await createAudioAsset({
+        name: cleanName,
+        category: "voice",
+        mimeType: file.type || "audio/mpeg",
+        durationSec: dur > 0 ? dur : 3,
+        blob: file,
+      });
+      const offsetSec = computeVoiceOffsetForShot(
+        selectedShotTimelineStartSec,
+        currentTimeSec,
+        getShotEffectiveDuration(selectedShot)
+      );
+      onUpdateShot(selectedShot.id, {
+        voiceAssetId: created.id,
+        voiceOffsetSec: offsetSec,
+        voiceVolume: 1,
+      });
+      showDockToast(
+        `บันทึกเสียงพากย์และวางบนไทม์ไลน์แล้ว (${(dur > 0 ? dur : 3).toFixed(1)} วิ)`
+      );
+    } catch {
+      setMicBarError("ไม่สามารถนำเข้าไฟล์เสียงนี้ได้ กรุณาลองไฟล์ .mp3 หรือ .wav");
+    }
+  };
 
   // Sync mobile track view whenever user switches โหมดเรียบง่าย <-> โหมดโปร
   React.useEffect(() => {
@@ -603,13 +699,20 @@ export function MobileEditorShell({
         ? "audio/webm;codecs=opus"
         : MediaRecorder.isTypeSupported("audio/webm")
           ? "audio/webm"
-          : "";
+          : MediaRecorder.isTypeSupported("audio/mp4")
+            ? "audio/mp4"
+            : "";
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
 
       const targetShotId = selectedShot.id;
       const targetShotIdx = selectedShotIndex;
+      const targetVoiceOffset = computeVoiceOffsetForShot(
+        selectedShotTimelineStartSec,
+        currentTimeSec,
+        getShotEffectiveDuration(selectedShot)
+      );
       let elapsedSnapshot = 0;
 
       recorder.ondataavailable = (ev) => {
@@ -619,16 +722,21 @@ export function MobileEditorShell({
       };
 
       recorder.onstop = async () => {
-        const finalMime = recorder.mimeType || "audio/webm";
+        const finalMime = recorder.mimeType || mimeType || "audio/webm";
         const recordedBlob = new Blob(recordChunksRef.current, {
           type: finalMime,
         });
         cleanupVoiceRecorder();
         setIsRecordingVoice(false);
 
-        if (recordedBlob.size === 0) return;
+        if (recordedBlob.size === 0) {
+          setMicBarError("ไม่ได้รับสัญญาณเสียงจากไมโครโฟน กรุณาลองอัดใหม่อีกครั้ง");
+          return;
+        }
 
         const probedDur = await probeAudioDuration(recordedBlob);
+        const finalDur =
+          probedDur > 0 ? probedDur : Math.max(0.5, elapsedSnapshot);
         const nowLabel = new Date().toLocaleTimeString("th-TH", {
           hour: "2-digit",
           minute: "2-digit",
@@ -638,16 +746,19 @@ export function MobileEditorShell({
           name: `เสียงพากย์ ช็อต #${targetShotIdx + 1} (${nowLabel})`,
           category: "voice",
           mimeType: finalMime,
-          durationSec: probedDur > 0 ? probedDur : Math.max(0.5, elapsedSnapshot),
+          durationSec: finalDur,
           blob: recordedBlob,
         });
 
         onUpdateShot(targetShotId, {
           voiceAssetId: created.id,
-          voiceOffsetSec: 0,
+          voiceOffsetSec: targetVoiceOffset,
           voiceVolume: 1,
         });
         setVoiceRecBarOpen(false);
+        showDockToast(
+          `บันทึกเสียงพากย์และวางบนไทม์ไลน์แล้ว (${finalDur.toFixed(1)} วิ)`
+        );
       };
 
       mediaRecorderRef.current = recorder;
@@ -671,6 +782,11 @@ export function MobileEditorShell({
       mediaRecorderRef.current &&
       mediaRecorderRef.current.state !== "inactive"
     ) {
+      try {
+        mediaRecorderRef.current.requestData();
+      } catch {
+        // Some mobile browsers ignore requestData before stop
+      }
       mediaRecorderRef.current.stop();
     } else {
       cleanupVoiceRecorder();
@@ -1284,14 +1400,28 @@ export function MobileEditorShell({
               )}
               {activeSheet === "voice" && (
                 <div className="space-y-3">
+                  {/* Hidden audio upload input (VOICE only) */}
+                  <input
+                    ref={voiceUploadInputRef}
+                    type="file"
+                    accept="audio/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadVoiceFile(f);
+                      e.target.value = "";
+                    }}
+                    className="hidden"
+                  />
+
+                  {/* Unified Single Voiceover Recorder */}
                   <div className="rounded-xl border border-rose-500/35 bg-rose-950/20 p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       {isRecordingVoice ? (
                         <Button
                           type="button"
                           variant="destructive"
                           size="sm"
-                          className="min-h-[40px] px-3.5 text-xs animate-pulse"
+                          className="min-h-[44px] px-4 text-xs font-semibold animate-pulse flex-1"
                           onClick={handleStopCompactVoiceRecord}
                         >
                           <Square className="h-3.5 w-3.5 fill-current" />
@@ -1302,23 +1432,23 @@ export function MobileEditorShell({
                         <Button
                           type="button"
                           size="sm"
-                          className="min-h-[40px] px-3.5 text-xs bg-rose-600 hover:bg-rose-500 text-white"
+                          className="min-h-[44px] px-4 text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white flex-1"
                           onClick={() => void handleStartCompactVoiceRecord()}
                         >
-                          <Mic className="h-3.5 w-3.5" />
+                          <Mic className="h-4 w-4" />
                           เริ่มอัดเสียงพากย์
                         </Button>
                       )}
-                      <button
+                      <Button
                         type="button"
-                        onClick={() => {
-                          setActiveSheet(null);
-                          setVoiceRecBarOpen(true);
-                        }}
-                        className="text-[11px] text-rose-200 underline cursor-pointer"
+                        variant="secondary"
+                        size="sm"
+                        className="min-h-[44px] px-3 text-xs shrink-0"
+                        onClick={() => voiceUploadInputRef.current?.click()}
                       >
-                        ย่อเป็นแถบเล็ก
-                      </button>
+                        <Upload className="h-3.5 w-3.5" />
+                        อัปโหลดไฟล์เสียง
+                      </Button>
                     </div>
                     <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
                       <div
@@ -1330,24 +1460,206 @@ export function MobileEditorShell({
                       <p className="text-xs text-rose-300">{micBarError}</p>
                     )}
                   </div>
-                  <ShotAudioPanel
-                    selectedShot={selectedShot}
-                    shotIndex={selectedShotIndex}
-                    audioAssets={audioAssets}
-                    onUpdateShot={onUpdateShot}
-                  />
+
+                  {/* Strictly Filtered VOICE-only List (no BGM/SFX pollution) */}
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-semibold text-slate-300">
+                      ไฟล์เสียงพากย์ที่อัดไว้ ({voiceOnlyAssets.length})
+                    </span>
+                    {voiceOnlyAssets.length === 0 ? (
+                      <p className="text-xs text-slate-500 text-center py-3 rounded-lg border border-dashed border-slate-800">
+                        ยังไม่มีเสียงพากย์ — แตะ &ldquo;เริ่มอัดเสียงพากย์&rdquo; ด้านบนได้เลย
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {voiceOnlyAssets.map((va) => {
+                          const isAttached =
+                            selectedShot?.voiceAssetId === va.id;
+                          const isPreviewing = previewingVoiceId === va.id;
+                          return (
+                            <div
+                              key={va.id}
+                              className={cn(
+                                "rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2",
+                                isAttached
+                                  ? "border-blue-500/60 bg-blue-950/30"
+                                  : "border-slate-800 bg-slate-950/60"
+                              )}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <button
+                                  type="button"
+                                  aria-label={isPreviewing ? "หยุดฟัง" : "ฟังเสียงพากย์"}
+                                  onClick={() => handleToggleVoicePreview(va)}
+                                  className={cn(
+                                    "h-8 w-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer",
+                                    isPreviewing
+                                      ? "bg-rose-600 text-white"
+                                      : "bg-slate-800 text-blue-300"
+                                  )}
+                                >
+                                  {isPreviewing ? (
+                                    <Square className="h-3.5 w-3.5 fill-current" />
+                                  ) : (
+                                    <Play className="h-3.5 w-3.5 ml-0.5" />
+                                  )}
+                                </button>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-medium text-slate-100 truncate">
+                                    {va.name}
+                                  </p>
+                                  <p className="text-[10px] font-mono text-slate-400">
+                                    {va.durationSec.toFixed(1)} วิ
+                                    {isAttached && selectedShot
+                                      ? ` · บนไทม์ไลน์ (${(selectedShotTimelineStartSec + (selectedShot.voiceOffsetSec || 0)).toFixed(1)} วิ)`
+                                      : ""}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                {!isAttached && selectedShot && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const offsetSec = computeVoiceOffsetForShot(
+                                        selectedShotTimelineStartSec,
+                                        currentTimeSec,
+                                        getShotEffectiveDuration(selectedShot)
+                                      );
+                                      onUpdateShot(selectedShot.id, {
+                                        voiceAssetId: va.id,
+                                        voiceOffsetSec: offsetSec,
+                                        voiceVolume: 1,
+                                      });
+                                      showDockToast("วางเสียงพากย์บนไทม์ไลน์แล้ว");
+                                    }}
+                                    className="h-8 px-2 rounded-lg bg-blue-600/25 border border-blue-500/40 text-[10px] font-semibold text-blue-200 cursor-pointer"
+                                  >
+                                    วาง
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label="ลบเสียงพากย์"
+                                  onClick={async () => {
+                                    if (isPreviewing) stopVoicePreview();
+                                    if (isAttached && selectedShot) {
+                                      onUpdateShot(selectedShot.id, {
+                                        voiceAssetId: undefined,
+                                        voiceOffsetSec: 0,
+                                      });
+                                    }
+                                    await deleteAudioAsset(va.id);
+                                    showDockToast("ลบเสียงพากย์แล้ว");
+                                  }}
+                                  className="h-8 w-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
               {activeSheet === "volume" && (
-                <div className="space-y-4">
+                <div className="space-y-3">
+                  {/* Compact Original Video Clip Volume (NO duplicate recorder/dropdown) */}
                   {selectedShot && (
-                    <ShotAudioPanel
-                      selectedShot={selectedShot}
-                      shotIndex={selectedShotIndex}
-                      audioAssets={audioAssets}
-                      onUpdateShot={onUpdateShot}
-                    />
+                    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-200 truncate">
+                          เสียงต้นฉบับคลิป #{selectedShotIndex + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateShot(selectedShot.id, {
+                              muted: !selectedShot.muted,
+                            })
+                          }
+                          className={cn(
+                            "h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer",
+                            selectedShot.muted
+                              ? "border-rose-500/50 bg-rose-600/25 text-rose-200"
+                              : "border-slate-700 bg-slate-900 text-slate-300"
+                          )}
+                        >
+                          {selectedShot.muted ? (
+                            <VolumeX className="h-3.5 w-3.5" />
+                          ) : (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          )}
+                          {selectedShot.muted ? "ปิดเสียงอยู่" : `${Math.round(selectedShot.volume * 100)}%`}
+                        </button>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="ระดับเสียงต้นฉบับของคลิป"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        disabled={selectedShot.muted}
+                        value={selectedShot.volume}
+                        onChange={(e) =>
+                          onUpdateShot(selectedShot.id, {
+                            volume: parseFloat(e.target.value),
+                            muted: false,
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
                   )}
+
+                  {/* Active A1 Voiceover Track Row (if attached to selected shot) */}
+                  {selectedShot?.voiceAssetId && (
+                    <div className="rounded-xl border border-blue-500/35 bg-blue-950/20 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-blue-100 truncate">
+                            A1 พากย์ · {audioAssetMap.get(selectedShot.voiceAssetId)?.name ?? "เสียงพากย์"}
+                          </p>
+                          <p className="text-[10px] font-mono text-slate-400">
+                            เริ่มที่ {(selectedShotTimelineStartSec + (selectedShot.voiceOffsetSec || 0)).toFixed(1)} วิ · {Math.round((selectedShot.voiceVolume ?? 1) * 100)}%
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="ลบเสียงพากย์ออกจากช็อต"
+                          onClick={() =>
+                            onUpdateShot(selectedShot.id, {
+                              voiceAssetId: undefined,
+                              voiceOffsetSec: 0,
+                            })
+                          }
+                          className="h-8 w-8 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="ระดับเสียงพากย์"
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        value={selectedShot.voiceVolume ?? 1}
+                        onChange={(e) =>
+                          onUpdateShot(selectedShot.id, {
+                            voiceVolume: parseFloat(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-400"
+                      />
+                    </div>
+                  )}
+
+                  {/* Auto-Ducking + Active A2 BGM & A3 SFX Tracks Mixer */}
                   <BgmSfxPanel
                     audioAssets={audioAssets}
                     bgmTracks={project.bgmTracks}

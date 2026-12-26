@@ -85,6 +85,7 @@ export function ExportDialog({
     }
   }, [entitlements.allowedResolutions, resolution]);
   const [isRendering, setIsRendering] = React.useState(false);
+  const [elapsedSec, setElapsedSec] = React.useState(0);
   const [progress, setProgress] = React.useState(0);
   const [stageText, setStageText] = React.useState("");
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
@@ -106,6 +107,16 @@ export function ExportDialog({
       }
     };
   }, [downloadUrl]);
+
+  // Live 1-second heartbeat timer while FFmpeg.wasm is rendering
+  React.useEffect(() => {
+    if (!isRendering) return;
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRendering]);
 
   // Reset state when dialog closes
   React.useEffect(() => {
@@ -442,19 +453,31 @@ export function ExportDialog({
             </div>
           </div>
 
-          {/* Progress Area */}
+          {/* Progress Area with Live Elapsed Heartbeat Timer */}
           {(isRendering || progress > 0) && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-slate-200 flex items-center gap-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-200 flex items-center gap-1.5 min-w-0">
                   {isRendering ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-400" />
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 rounded-full bg-emerald-400 animate-ping shrink-0"
+                      />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-400 shrink-0" />
+                    </>
                   ) : downloadUrl ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                   ) : null}
-                  {stageText || "กำลังประมวลผล..."}
+                  <span className="truncate">
+                    {isRendering
+                      ? `ใช้เวลา ${String(Math.floor(elapsedSec / 60)).padStart(2, "0")}:${String(elapsedSec % 60).padStart(2, "0")} · ${stageText || "กำลังประมวลผล..."}`
+                      : stageText || "กำลังประมวลผล..."}
+                  </span>
                 </span>
-                <span className="font-mono text-blue-300">{progress}%</span>
+                <span className="font-mono text-blue-300 shrink-0">
+                  {progress}%
+                </span>
               </div>
               <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
                 <div

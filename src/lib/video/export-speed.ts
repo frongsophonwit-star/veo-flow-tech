@@ -127,3 +127,134 @@ export function inspectXfadeSeams(shots: EditorShot[]): {
     xfadeSeamIndices,
   };
 }
+
+/**
+ * Builds zero-reencode concat demuxer args (`-c copy`) for pre-normalized segments
+ * when no animated xfade transitions are active.
+ */
+export function buildSegmentConcatArgs(
+  listFile: string,
+  outputFile: string
+): string[] {
+  return [
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    listFile,
+    "-c",
+    "copy",
+    outputFile,
+  ];
+}
+
+export interface PairwiseMergeStep {
+  stepIndex: number;
+  totalSteps: number;
+  leftInput: string;
+  rightInput: string;
+  outputFile: string;
+  deleteAfterStep: string[];
+  xfadeName: string | null;
+  overlapSec: number;
+  offsetSec: number;
+  rightStartTimelineSec: number;
+  nextAccumulatedDurSec: number;
+}
+
+/**
+ * Breaks an N-clip merge into N-1 bounded 2-input steps so mobile FFmpeg.wasm
+ * NEVER opens more than 2 video decoders simultaneously and frees intermediate
+ * MEMFS files immediately after each step.
+ */
+export function buildPairwiseMergePlan(params: {
+  segmentFiles: string[];
+  durationsSec: number[];
+  seams: Array<{ xfadeName: string | null; durationSec: number }>;
+}): {
+  steps: PairwiseMergeStep[];
+  finalOutputFile: string;
+  adjustedStarts: number[];
+  adjustedTotalDurationSec: number;
+} {
+  const { segmentFiles, durationsSec, seams } = params;
+  if (segmentFiles.length === 0) {
+    return {
+      steps: [],
+      finalOutputFile: "",
+      adjustedStarts: [],
+      adjustedTotalDurationSec: 0,
+    };
+  }
+  if (segmentFiles.length === 1) {
+    return {
+      steps: [],
+      finalOutputFile: segmentFiles[0],
+      adjustedStarts: [0],
+      adjustedTotalDurationSec: Math.max(0.1, durationsSec[0] ?? 0.1),
+    };
+  }
+
+  const totalSteps = segmentFiles.length - 1;
+  const steps: PairwiseMergeStep[] = [];
+  const adjustedStarts: number[] = [0];
+  let leftFile = segmentFiles[0];
+  let accDur = Math.max(0.1, durationsSec[0] ?? 0.1);
+
+  for (let i = 0; i < totalSteps; i += 1) {
+    const rightFile = segmentFiles[i + 1];
+    const rightDur = Math.max(0.1, durationsSec[i + 1] ?? 0.1);
+    const seam = seams[i] ?? { xfadeName: null, durationSec: 0 };
+    const isLast = i === totalSteps - 1;
+    const outputFile = isLast ? "concat_merged.mp4" : `merge_acc_${i}.mp4`;
+
+    const maxSafeDur = Math.min(accDur, rightDur) * 0.39;
+    const useXfade = Boolean(seam.xfadeName) && maxSafeDur >= 0.08;
+    const overlapSec = useXfade
+      ? Math.round(Math.min(seam.durationSec, maxSafeDur) * 1000) / 1000
+      : 0;
+    const offsetSec = useXfade ? Math.max(0.05, accDur - overlapSec) : accDur;
+    const nextAccDur = useXfade ? offsetSec + rightDur : accDur + rightDur;
+
+    steps.push({
+      stepIndex: i,
+      totalSteps,
+      leftInput: leftFile,
+      rightInput: rightFile,
+      outputFile,
+      deleteAfterStep: [leftFile, rightFile],
+      xfadeName: useXfade ? seam.xfadeName : null,
+      overlapSec,
+      offsetSec,
+      rightStartTimelineSec: offsetSec,
+      nextAccumulatedDurSec: nextAccDur,
+    });
+
+    adjustedStarts.push(offsetSec);
+    leftFile = outputFile;
+    accDur = nextAccDur;
+  }
+
+  return {
+    steps,
+    finalOutputFile: leftFile,
+    adjustedStarts,
+    adjustedTotalDurationSec: accDur,
+  };
+}
+
+/**
+ * Detects FFmpeg.wasm / browser WebAssembly out-of-memory failures.
+ */
+export function isWasmOomError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? `${err.name} ${err.message}`
+      : typeof err === "string"
+        ? err
+        : "";
+  return /out of memory|cannot enlarge memory|memory access out of bounds|oom|allocation failed|RangeError/i.test(
+    msg
+  );
+}

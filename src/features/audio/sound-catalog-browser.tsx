@@ -42,6 +42,7 @@ interface SoundCatalogBrowserProps {
   mode: "editor" | "library";
   compact?: boolean;
   catalogScope?: "all" | "bgm" | "sfx";
+  placedTrackNames?: Set<string>;
   audioAssets: AudioAsset[];
   currentTimeSec?: number;
   selectedShotAvailable?: boolean;
@@ -64,6 +65,7 @@ export function SoundCatalogBrowser({
   mode,
   compact = false,
   catalogScope = "all",
+  placedTrackNames,
   audioAssets,
   currentTimeSec = 0,
   selectedShotAvailable = false,
@@ -402,9 +404,16 @@ export function SoundCatalogBrowser({
                       </button>
 
                       <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-slate-100 truncate">
-                          {item.nameTh}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-[11px] font-semibold text-slate-100 truncate">
+                            {item.nameTh}
+                          </p>
+                          {placedTrackNames?.has(item.nameTh) && (
+                            <span className="rounded bg-emerald-600/25 border border-emerald-500/50 px-1.5 py-0.2 text-[9px] font-semibold text-emerald-300 shrink-0">
+                              วางแล้ว
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[10px] text-slate-400 truncate">
                           {catMeta.shortTh} · {item.durationSec.toFixed(1)} วิ
                           {item.loopable ? " · วนลูปเนียน" : ""}

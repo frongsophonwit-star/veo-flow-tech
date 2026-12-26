@@ -1263,6 +1263,15 @@ export function BgmSfxPanel({
     [audioAssets]
   );
 
+  const placedTrackNames = React.useMemo(() => {
+    const names = new Set<string>();
+    for (const tr of bgmTracks) {
+      const a = audioMap.get(tr.audioAssetId);
+      if (a?.name) names.add(a.name);
+    }
+    return names;
+  }, [bgmTracks, audioMap]);
+
   // Scroll focused audio track into view when tapped directly from Mobile Timeline
   React.useEffect(() => {
     if (!focusedTrackId) return;
@@ -1337,6 +1346,7 @@ export function BgmSfxPanel({
           mode="editor"
           compact
           catalogScope={catalogScope}
+          placedTrackNames={placedTrackNames}
           audioAssets={audioAssets}
           currentTimeSec={currentTimeSec}
           onAddTrackToTimeline={onAddBgmTrack}

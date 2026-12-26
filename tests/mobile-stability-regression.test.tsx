@@ -8,7 +8,12 @@ import {
 } from "@/features/editor/editor-tool-panels";
 import { MobileEditorShell } from "@/features/editor/mobile-editor-shell";
 import { DEFAULT_AUDIO_MIXER_STATE } from "@/lib/audio/mixer-state";
-import { shouldResyncAudio } from "@/lib/audio/audio-sync";
+import {
+  computeVoiceOffsetForShot,
+  filterVoiceAssetsOnly,
+  isBgmAlreadyPlacedAtTime,
+  shouldResyncAudio,
+} from "@/lib/audio/audio-sync";
 import {
   buildFinalAudioMixArgs,
   buildSilentClipInputArgs,
@@ -16,8 +21,11 @@ import {
 import {
   buildFastScaleFilter,
   buildFastVideoEncodeArgs,
+  buildPairwiseMergePlan,
+  buildSegmentConcatArgs,
   canUseStreamCopy,
   inspectXfadeSeams,
+  isWasmOomError,
 } from "@/lib/video/export-speed";
 import {
   applyTransitionToAllSeams,
@@ -668,5 +676,91 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
     ]);
     expect(mixedPlan.hasAnyXfade).toBe(true);
     expect(mixedPlan.xfadeSeamIndices).toEqual([0]);
+  });
+
+  it("19. buildSegmentConcatArgs uses zero-reencode -c copy concat demuxer", () => {
+    const args = buildSegmentConcatArgs("concat_list.txt", "concat_base.mp4");
+    expect(args).toEqual([
+      "-f",
+      "concat",
+      "-safe",
+      "0",
+      "-i",
+      "concat_list.txt",
+      "-c",
+      "copy",
+      "concat_base.mp4",
+    ]);
+  });
+
+  it("20. buildPairwiseMergePlan breaks a 10-clip project into 9 bounded 2-input steps with MEMFS cleanup", () => {
+    const segs = Array.from({ length: 10 }, (_, i) => `seg_shot_${i}.mp4`);
+    const durs = Array.from({ length: 10 }, () => 7.0);
+    const seams = Array.from({ length: 9 }, (_, i) => ({
+      xfadeName: i % 2 === 0 ? "fade" : null,
+      durationSec: 0.5,
+    }));
+
+    const plan = buildPairwiseMergePlan({
+      segmentFiles: segs,
+      durationsSec: durs,
+      seams,
+    });
+
+    expect(plan.steps).toHaveLength(9);
+    expect(plan.finalOutputFile).toBe("concat_merged.mp4");
+    expect(plan.adjustedStarts).toHaveLength(10);
+
+    // Every single step takes strictly 2 inputs and deletes both consumed files immediately
+    for (const step of plan.steps) {
+      expect(step.deleteAfterStep).toEqual([step.leftInput, step.rightInput]);
+    }
+    // Step 0 uses seg_shot_0 + seg_shot_1 -> merge_acc_0.mp4
+    expect(plan.steps[0].leftInput).toBe("seg_shot_0.mp4");
+    expect(plan.steps[0].rightInput).toBe("seg_shot_1.mp4");
+    expect(plan.steps[0].outputFile).toBe("merge_acc_0.mp4");
+    expect(plan.steps[0].xfadeName).toBe("fade");
+
+    // Step 1 is hard cut (null) -> zero-reencode pair concat!
+    expect(plan.steps[1].leftInput).toBe("merge_acc_0.mp4");
+    expect(plan.steps[1].rightInput).toBe("seg_shot_2.mp4");
+    expect(plan.steps[1].xfadeName).toBeNull();
+
+    expect(isWasmOomError(new Error("RuntimeError: memory access out of bounds"))).toBe(true);
+  });
+
+  it("21. filterVoiceAssetsOnly returns ONLY voice assets and excludes BGM/SFX", () => {
+    const dummyBlob = new Blob(["audio"], { type: "audio/wav" });
+    const assets = [
+      { id: "a1", name: "เสียงพากย์ 1", category: "voice" as const, mimeType: "audio/webm", durationSec: 3, blob: dummyBlob, createdAt: 1 },
+      { id: "a2", name: "ฝนตกปรอยๆ", category: "bgm" as const, mimeType: "audio/wav", durationSec: 6, blob: dummyBlob, createdAt: 2 },
+      { id: "a3", name: "วูบเปลี่ยนฉาก", category: "sfx" as const, mimeType: "audio/wav", durationSec: 1, blob: dummyBlob, createdAt: 3 },
+    ];
+    const filtered = filterVoiceAssetsOnly(assets);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].id).toBe("a1");
+  });
+
+  it("22. computeVoiceOffsetForShot places recorded voiceover at active playhead & isBgmAlreadyPlacedAtTime guards duplicates", () => {
+    // Shot starts at 5.0s, effective duration 6.0s, playhead at 7.4s -> offset 2.4s
+    expect(computeVoiceOffsetForShot(5.0, 7.4, 6.0)).toBe(2.4);
+    expect(computeVoiceOffsetForShot(5.0, 4.0, 6.0)).toBe(0);
+
+    const tracks = [
+      {
+        id: "t1",
+        audioAssetId: "rain-1",
+        trackType: "bgm" as const,
+        startTimeSec: 0,
+        trimStartSec: 0,
+        trimEndSec: 6,
+        volume: 0.8,
+        muted: false,
+      },
+    ];
+    expect(isBgmAlreadyPlacedAtTime(tracks, "rain-1", 0)).toBe(true);
+    expect(isBgmAlreadyPlacedAtTime(tracks, "rain-1", 0.1)).toBe(true);
+    expect(isBgmAlreadyPlacedAtTime(tracks, "rain-1", 5.0)).toBe(false);
+    expect(isBgmAlreadyPlacedAtTime(tracks, "other-bgm", 0)).toBe(false);
   });
 });

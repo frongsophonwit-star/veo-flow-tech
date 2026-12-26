@@ -6,8 +6,11 @@ import type { EditorAspectRatio, EditorProject, EditorShot } from "@/types/studi
 import {
   buildFastScaleFilter,
   buildFastVideoEncodeArgs,
+  buildPairwiseMergePlan,
+  buildSegmentConcatArgs,
   canUseStreamCopy,
   inspectXfadeSeams,
+  isWasmOomError,
   type RenderResolution,
 } from "./export-speed";
 import {
@@ -808,7 +811,7 @@ class LocalVideoRenderEngine {
         }
       }
 
-      // Step 2: Concatenate all normalized segments (with xfade for dissolve/slide-left when present)
+      // Step 2: Memory-Safe Concat & Pairwise Transition Merging (max 2 inputs at a time!)
       assertNotAborted(signal);
       onProgress?.(66, "กำลังเชื่อมต่อช็อตวิดีโอและทรานซิชัน...");
 
@@ -823,87 +826,95 @@ class LocalVideoRenderEngine {
 
         let xfadeSucceeded = false;
         if (hasXfadeTransition) {
-          const xfadeOutput = "concat_xfade.mp4";
-          tempFiles.push(xfadeOutput);
+          // Pairwise / sequential 2-input merge prevents mobile Chrome WASM OOM on 10+ clips
+          const plan = buildPairwiseMergePlan({
+            segmentFiles,
+            durationsSec: timelineItems.map((it) => it.effectiveDurationSec),
+            seams: timelineItems.slice(0, -1).map((it) => ({
+              xfadeName: mapTransitionToFfmpegXfade(getShotTransitionOut(it.shot)),
+              durationSec: getShotTransitionDuration(it.shot),
+            })),
+          });
 
-          const xfadeArgs: string[] = [];
-          for (const seg of segmentFiles) {
-            xfadeArgs.push("-i", seg);
-          }
-
-          const vFilters: string[] = [];
-          const aFilters: string[] = [];
-          let currentV = "[0:v]";
-          let currentA = "[0:a]";
-          let accumulatedDur = timelineItems[0].effectiveDurationSec;
-          const candidateStarts: number[] = [0];
-
-          for (let i = 0; i < segmentFiles.length - 1; i++) {
-            const shotA = timelineItems[i].shot;
-            const durA = timelineItems[i].effectiveDurationSec;
-            const durB = timelineItems[i + 1].effectiveDurationSec;
-            const transType = getShotTransitionOut(shotA);
-
-            const mappedXfade = mapTransitionToFfmpegXfade(transType);
-            const isXfade = mappedXfade !== null;
-            const requestedDur = isXfade ? getShotTransitionDuration(shotA) : 0.04;
-            const maxSafeDur = Math.min(durA, durB) * 0.39;
-            const d = isXfade
-              ? Math.min(requestedDur, maxSafeDur)
-              : Math.min(0.04, maxSafeDur);
-
-            const effectiveOverlap = d >= 0.04 ? d : 0.02;
-            const offset = Math.max(0.05, accumulatedDur - effectiveOverlap);
-            const ffTrans = mappedXfade ?? "fade";
-
-            const nextV = i === segmentFiles.length - 2 ? "[vxf]" : `[vx${i}]`;
-            const nextA = i === segmentFiles.length - 2 ? "[axf]" : `[ax${i}]`;
-
-            vFilters.push(
-              `${currentV}[${i + 1}:v]xfade=transition=${ffTrans}:duration=${effectiveOverlap.toFixed(3)}:offset=${offset.toFixed(3)}${nextV}`
+          let pairwiseOk = true;
+          for (const step of plan.steps) {
+            assertNotAborted(signal);
+            const pct =
+              66 + Math.round(((step.stepIndex + 1) / step.totalSteps) * 13);
+            onProgress?.(
+              pct,
+              `กำลังเชื่อมต่อช็อต ${step.stepIndex + 1}/${step.totalSteps}...`
             );
-            aFilters.push(
-              `${currentA}[${i + 1}:a]acrossfade=d=${effectiveOverlap.toFixed(3)}${nextA}`
-            );
+            tempFiles.push(step.outputFile);
 
-            currentV = nextV;
-            currentA = nextA;
-            candidateStarts.push(offset);
-            accumulatedDur = offset + durB;
-          }
-
-          xfadeArgs.push(
-            "-filter_complex",
-            `${vFilters.join(";")};${aFilters.join(";")}`,
-            "-map",
-            "[vxf]",
-            "-map",
-            "[axf]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "-b:a",
-            "192k",
-            xfadeOutput
-          );
-
-          const xfadeCode = await ffmpeg.exec(xfadeArgs, -1, { signal });
-          if (xfadeCode === 0) {
-            concatVideoFile = xfadeOutput;
-            xfadeSucceeded = true;
-            for (let i = 0; i < candidateStarts.length; i++) {
-              adjustedStarts[i] = candidateStarts[i];
+            let stepCode = 1;
+            if (step.xfadeName && step.overlapSec >= 0.08) {
+              const pairArgs = [
+                "-i",
+                step.leftInput,
+                "-i",
+                step.rightInput,
+                "-filter_complex",
+                `[0:v][1:v]xfade=transition=${step.xfadeName}:duration=${step.overlapSec.toFixed(3)}:offset=${step.offsetSec.toFixed(3)}[vxf];[0:a][1:a]acrossfade=d=${step.overlapSec.toFixed(3)}[axf]`,
+                "-map",
+                "[vxf]",
+                "-map",
+                "[axf]",
+                ...videoEncodeArgs,
+                "-c:a",
+                "aac",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-b:a",
+                "192k",
+                step.outputFile,
+              ];
+              stepCode = await ffmpeg.exec(pairArgs, -1, { signal });
+            } else {
+              // Hard cut seam -> zero-reencode -c copy concat for this pair (instant + 0 RAM!)
+              const pairList = `pair_list_${step.stepIndex}.txt`;
+              tempFiles.push(pairList);
+              await ffmpeg.writeFile(
+                pairList,
+                `file '${step.leftInput}'\nfile '${step.rightInput}'`,
+                { signal }
+              );
+              stepCode = await ffmpeg.exec(
+                buildSegmentConcatArgs(pairList, step.outputFile),
+                -1,
+                { signal }
+              );
+              try {
+                await ffmpeg.deleteFile(pairList);
+              } catch {
+                // ignore
+              }
             }
-            adjustedTotalDurationSec = accumulatedDur;
+
+            if (stepCode !== 0) {
+              pairwiseOk = false;
+              break;
+            }
+
+            // Immediately free consumed intermediate files from MEMFS before the next pair
+            for (const consumed of step.deleteAfterStep) {
+              try {
+                await ffmpeg.deleteFile(consumed);
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          if (pairwiseOk && plan.finalOutputFile) {
+            concatVideoFile = plan.finalOutputFile;
+            xfadeSucceeded = true;
+            for (let i = 0; i < plan.adjustedStarts.length; i += 1) {
+              adjustedStarts[i] = plan.adjustedStarts[i];
+            }
+            adjustedTotalDurationSec = plan.adjustedTotalDurationSec;
           }
         }
 
@@ -916,23 +927,27 @@ class LocalVideoRenderEngine {
           await ffmpeg.writeFile(concatListFile, listContent, { signal });
 
           const concatCode = await ffmpeg.exec(
-            [
-              "-f",
-              "concat",
-              "-safe",
-              "0",
-              "-i",
-              concatListFile,
-              "-c",
-              "copy",
-              concatVideoFile,
-            ],
+            buildSegmentConcatArgs(concatListFile, concatVideoFile),
             -1,
             { signal }
           );
 
           if (concatCode !== 0) {
             throw new Error("ไม่สามารถต่อคลิปวิดีโอเข้าด้วยกันได้");
+          }
+
+          // Free all per-shot segments immediately after -c copy concat
+          for (const seg of segmentFiles) {
+            try {
+              await ffmpeg.deleteFile(seg);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            await ffmpeg.deleteFile(concatListFile);
+          } catch {
+            // ignore
           }
         }
       }
@@ -1065,6 +1080,12 @@ class LocalVideoRenderEngine {
       onProgress?.(100, "เรนเดอร์เสร็จสมบูรณ์ พร้อมดาวน์โหลด!");
       return new Blob([bytes.buffer], { type: "video/mp4" });
     } catch (error) {
+      if (isWasmOomError(error)) {
+        this.resetInstance();
+        throw new Error(
+          `หน่วยความจำมือถือไม่พอสำหรับ ${timelineItems.length} ช็อตพร้อมทรานซิชัน ลองปิดทรานซิชันหรือลดเป็น 540p`
+        );
+      }
       throw toThaiRenderError(error);
     } finally {
       signal?.removeEventListener("abort", onAbort);
