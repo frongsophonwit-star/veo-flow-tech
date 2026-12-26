@@ -66,6 +66,7 @@ import type {
 } from "@/types/motion";
 import { Button } from "@/components/ui/button";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 const ACTIVE_PROJECT_KEY = "veo_flow_active_project_id";
 const ACTIVE_SCENE_KEY = "veo_flow_active_scene_id";
@@ -115,6 +116,8 @@ export function MotionView() {
   const [draftSaved, setDraftSaved] = React.useState(false);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [confirmDeletePreset, setConfirmDeletePreset] =
+    React.useState<MotionPresetRecord | null>(null);
 
   const showToast = React.useCallback((msg: string) => {
     setToastMessage(msg);
@@ -1050,7 +1053,7 @@ export function MotionView() {
                     variant="ghost"
                     size="icon"
                     aria-label="ลบพรีเซ็ต"
-                    onClick={() => void deleteMotionPreset(preset.id)}
+                    onClick={() => setConfirmDeletePreset(preset)}
                     className="h-8 w-8 text-slate-400 hover:text-rose-400"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1150,6 +1153,20 @@ export function MotionView() {
           </div>
         </div>
       </BottomSheet>
+      {/* 2-Step Confirmation Modal: Delete Motion Preset */}
+      <ConfirmDialog
+        open={Boolean(confirmDeletePreset)}
+        title="ยืนยันการลบพรีเซ็ต?"
+        description={`พรีเซ็ต "${confirmDeletePreset?.name ?? ""}" จะถูกลบออกจากเครื่องอย่างถาวร`}
+        confirmLabel="ยืนยันลบพรีเซ็ต"
+        onConfirm={async () => {
+          if (!confirmDeletePreset) return;
+          await deleteMotionPreset(confirmDeletePreset.id);
+          setConfirmDeletePreset(null);
+          showToast("ลบพรีเซ็ตเรียบร้อยแล้ว");
+        }}
+        onCancel={() => setConfirmDeletePreset(null)}
+      />
     </div>
   );
 }

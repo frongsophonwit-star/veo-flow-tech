@@ -20,6 +20,7 @@ import { NAV_ITEMS } from "./nav-items";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AccountMenu } from "@/components/auth/account-menu";
+import { useAuth } from "@/components/auth/auth-provider";
 
 const MOBILE_BOTTOM_TABS = [
   { href: "/", label: "หน้าหลัก", icon: LayoutDashboard, primary: false },
@@ -31,7 +32,17 @@ const MOBILE_BOTTOM_TABS = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
   const [collapsed, setCollapsed] = React.useState(false);
+
+  const visibleSidebarItems = React.useMemo(
+    () =>
+      NAV_ITEMS.filter(
+        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
+      ),
+    [isOwner]
+  );
 
   const isActive = (href: string) => {
     if (href === "/") return pathname === "/";
@@ -81,7 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {NAV_ITEMS.map((item) => {
+          {visibleSidebarItems.map((item) => {
             const Icon = item.icon;
             const active = isActive(item.href);
             const label = t.nav[item.key];
@@ -163,21 +174,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Badge variant="success">{t.status.offlineCapable}</Badge>
           </div>
 
-          {/* Mobile Right Controls: Settings Icon + Account/Owner */}
+          {/* Mobile Right Controls: Owner Settings Icon + Account/Owner */}
           <div className="flex lg:hidden items-center gap-1.5 shrink-0">
-            <Link
-              href="/settings"
-              aria-label="ตั้งค่า"
-              title="ตั้งค่า"
-              className={cn(
-                "inline-flex items-center justify-center h-8 w-8 rounded-lg border transition-colors shrink-0",
-                isActive("/settings")
-                  ? "border-blue-500/40 bg-blue-600/20 text-blue-300"
-                  : "border-slate-800 bg-slate-900/80 text-slate-300 hover:bg-slate-800 hover:text-white"
-              )}
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
+            {isOwner && (
+              <Link
+                href="/settings"
+                aria-label="ตั้งค่า"
+                title="ตั้งค่า"
+                className={cn(
+                  "inline-flex items-center justify-center h-8 w-8 rounded-lg border transition-colors shrink-0",
+                  isActive("/settings")
+                    ? "border-blue-500/40 bg-blue-600/20 text-blue-300"
+                    : "border-slate-800 bg-slate-900/80 text-slate-300 hover:bg-slate-800 hover:text-white"
+                )}
+              >
+                <Settings className="h-4 w-4" />
+              </Link>
+            )}
             <AccountMenu compact />
           </div>
 

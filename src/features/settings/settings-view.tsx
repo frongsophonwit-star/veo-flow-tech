@@ -13,8 +13,10 @@ import {
   HardDrive,
   KeyRound,
   Lock,
+  LogOut,
   Save,
   Settings as SettingsIcon,
+  Shield,
   ShieldCheck,
   Trash2,
   Wrench,
@@ -56,6 +58,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 export function SettingsView() {
   const [qualityProfile, setQualityProfile] = React.useState<QualityProfile>(
@@ -70,6 +73,7 @@ export function SettingsView() {
   const [localStoragePath, setLocalStoragePath] = React.useState("");
   const [savedNotice, setSavedNotice] = React.useState(false);
   const [confirmClear, setConfirmClear] = React.useState(false);
+  const [confirmClearByok, setConfirmClearByok] = React.useState(false);
   const [clearedNotice, setClearedNotice] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
@@ -79,7 +83,8 @@ export function SettingsView() {
   const [showGeminiKey, setShowGeminiKey] = React.useState(false);
   const [showFalKey, setShowFalKey] = React.useState(false);
   const [byokSavedNotice, setByokSavedNotice] = React.useState<string | null>(null);
-  const { entitlements } = useAuth();
+  const { user, entitlements, signOut } = useAuth();
+  const isOwner = user?.role === "owner";
   const storage = useStorageEstimate();
   const [providerStatus, setProviderStatus] = React.useState<{
     falConfigured: boolean;
@@ -120,6 +125,7 @@ export function SettingsView() {
   }, []);
 
   React.useEffect(() => {
+    if (!isOwner) return;
     let active = true;
     fetch("/api/ai/status")
       .then((res) => (res.ok ? res.json() : null))
@@ -139,7 +145,7 @@ export function SettingsView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isOwner]);
 
   React.useEffect(() => {
     let mounted = true;
@@ -219,6 +225,7 @@ export function SettingsView() {
     clearByokKeys();
     setByokGeminiKey("");
     setByokFalKey("");
+    setConfirmClearByok(false);
     setByokSavedNotice("ล้างคีย์ส่วนตัวออกจากอุปกรณ์นี้แล้ว");
     window.setTimeout(() => setByokSavedNotice(null), 2800);
   };
@@ -236,12 +243,15 @@ export function SettingsView() {
             ตั้งค่า
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            กำหนดค่าเริ่มต้นของวิดีโอ จัดการข้อมูลในเครื่อง และดูวิธีตั้งค่าคีย์ API อย่างปลอดภัย
+            {isOwner
+              ? "กำหนดค่าเริ่มต้นของวิดีโอ จัดการคีย์ AI ส่วนตัว และการตั้งค่าสำหรับผู้ดูแลระบบ"
+              : "จัดการคีย์ AI ส่วนตัว (BYOK) และข้อมูลความเป็นส่วนตัวของบัญชีคุณ"}
           </p>
         </div>
       </div>
 
-      {/* Preferences Form */}
+      {/* Owner-Only Preferences Form */}
+      {isOwner && (
       <form onSubmit={handleSave} className="space-y-6">
         <Card>
           <CardHeader>
@@ -402,6 +412,7 @@ export function SettingsView() {
           </CardContent>
         </Card>
       </form>
+      )}
 
       {/* BYOK Personal AI Keys */}
       <Card className="border-cyan-500/30 bg-cyan-950/10">
@@ -509,7 +520,7 @@ export function SettingsView() {
                 variant="outline"
                 size="sm"
                 disabled={!hasAnyByok}
-                onClick={handleClearByok}
+                onClick={() => setConfirmClearByok(true)}
               >
                 <Trash2 className="h-4 w-4 text-rose-400" />
                 ล้างคีย์
@@ -525,7 +536,40 @@ export function SettingsView() {
         </CardContent>
       </Card>
 
-      {/* Advanced / Developer Section (Collapsed by Default) */}
+      {/* Safe Personal Account & Privacy Card */}
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Shield className="h-4 w-4 text-blue-400" />
+            ความเป็นส่วนตัวและบัญชีผู้ใช้
+          </CardTitle>
+          <CardDescription>
+            ไฟล์วิดีโอของคุณประมวลผลบนอุปกรณ์นี้โดยตรง ไม่มีค่าตั้งค่าที่กระทบการทำงานของระบบ
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2.5">
+          <Link href="/privacy">
+            <Button type="button" variant="secondary" size="sm">
+              <Shield className="h-4 w-4" />
+              นโยบายความเป็นส่วนตัว
+            </Button>
+          </Link>
+          {user && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void signOut()}
+            >
+              <LogOut className="h-4 w-4" />
+              ออกจากระบบ
+            </Button>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Owner-Only Advanced / Developer Section (Collapsed by Default) */}
+      {isOwner && (
       <details className="group rounded-xl border border-slate-800/90 bg-slate-900/50 overflow-hidden">
         <summary className="flex items-center justify-between gap-3 px-5 py-4 cursor-pointer select-none list-none text-sm font-semibold text-slate-200 hover:bg-slate-800/40 transition-colors">
           <span className="flex items-center gap-2.5">
@@ -646,37 +690,15 @@ export function SettingsView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              {confirmClear ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="destructive"
-                    size="sm"
-                    onClick={handleClearLocalData}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    ยืนยันการล้างข้อมูลทั้งหมด
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setConfirmClear(false)}
-                  >
-                    ยกเลิก
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setConfirmClear(true)}
-                >
-                  <Database className="h-4 w-4 text-red-400" />
-                  ล้างข้อมูลโปรเจกต์และประวัติในเครื่อง
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirmClear(true)}
+              >
+                <Database className="h-4 w-4 text-red-400" />
+                ล้างข้อมูลโปรเจกต์และประวัติในเครื่อง
+              </Button>
               {clearedNotice && (
                 <span className="text-xs text-emerald-400">
                   ล้างข้อมูลในเครื่องเรียบร้อยแล้ว
@@ -708,6 +730,27 @@ export function SettingsView() {
           </div>
         </div>
       </details>
+      )}
+
+      {/* 2-Step Confirmation Modal: Clear BYOK Keys */}
+      <ConfirmDialog
+        open={confirmClearByok}
+        title="ยืนยันการล้างคีย์ AI ส่วนตัว?"
+        description="คีย์ Gemini และ fal.ai ที่บันทึกไว้ในเบราว์เซอร์บนอุปกรณ์นี้จะถูกลบออกทั้งหมด คุณสามารถกรอกใหม่ได้ทุกเมื่อ"
+        confirmLabel="ยืนยันล้างคีย์"
+        onConfirm={handleClearByok}
+        onCancel={() => setConfirmClearByok(false)}
+      />
+
+      {/* 2-Step Confirmation Modal: Clear Local IndexedDB Data (Owner Only) */}
+      <ConfirmDialog
+        open={isOwner && confirmClear}
+        title="ยืนยันการล้างข้อมูลทั้งหมดในเครื่อง?"
+        description="การดำเนินการนี้จะลบโปรเจกต์สตูดิโอ ฉาก พรอมต์ ไฟล์สื่อ และประวัติการสร้างทั้งหมดใน IndexedDB อย่างถาวร และไม่สามารถกู้คืนได้"
+        confirmLabel="ยืนยันล้างข้อมูลทั้งหมด"
+        onConfirm={() => void handleClearLocalData()}
+        onCancel={() => setConfirmClear(false)}
+      />
     </div>
   );
 }

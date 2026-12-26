@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
 const STATUS_TEXT_TH: Record<GenerationStatus, string> = {
   waiting: "รอส่ง",
@@ -380,40 +381,16 @@ export function LibraryView() {
                         เปลี่ยนชื่อ
                       </Button>
 
-                      {confirmDeleteGenId === gen.id ? (
-                        <>
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            onClick={async () => {
-                              await deleteGenerationRecord(gen.id);
-                              setConfirmDeleteGenId(null);
-                            }}
-                          >
-                            ยืนยันลบ
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setConfirmDeleteGenId(null)}
-                          >
-                            ยกเลิก
-                          </Button>
-                        </>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setConfirmDeleteGenId(gen.id)}
-                          className="text-slate-400 hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          ลบ
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setConfirmDeleteGenId(gen.id)}
+                        className="text-slate-400 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบ
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -463,37 +440,16 @@ export function LibraryView() {
                   </div>
 
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800/80">
-                    {confirmDeleteProjectId === project.id ? (
-                      <>
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          size="sm"
-                          onClick={() => void handleDeleteProject(project.id)}
-                        >
-                          ยืนยันการลบ
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setConfirmDeleteProjectId(null)}
-                        >
-                          ยกเลิก
-                        </Button>
-                      </>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setConfirmDeleteProjectId(project.id)}
-                        className="text-slate-400 hover:text-red-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        ลบ
-                      </Button>
-                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setConfirmDeleteProjectId(project.id)}
+                      className="text-slate-400 hover:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      ลบ
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -501,6 +457,32 @@ export function LibraryView() {
           )}
         </CardContent>
       </Card>
+      {/* 2-Step Confirmation Modal: Delete Video Record */}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteGenId)}
+        title="ยืนยันการลบรายการวิดีโอ?"
+        description="รายการวิดีโอนี้จะถูกลบออกจากคลังผลงานในเครื่องอย่างถาวร และไม่สามารถกู้คืนได้"
+        confirmLabel="ยืนยันการลบ"
+        onConfirm={async () => {
+          if (!confirmDeleteGenId) return;
+          await deleteGenerationRecord(confirmDeleteGenId);
+          setConfirmDeleteGenId(null);
+        }}
+        onCancel={() => setConfirmDeleteGenId(null)}
+      />
+
+      {/* 2-Step Confirmation Modal: Delete Project */}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteProjectId)}
+        title="ยืนยันการลบโปรเจกต์?"
+        description={`โปรเจกต์ "${projects?.find((p) => p.id === confirmDeleteProjectId)?.name ?? ""}" รวมถึงฉากและไฟล์สื่อที่เกี่ยวข้องทั้งหมดจะถูกลบอย่างถาวร`}
+        confirmLabel="ยืนยันลบโปรเจกต์"
+        onConfirm={async () => {
+          if (!confirmDeleteProjectId) return;
+          await handleDeleteProject(confirmDeleteProjectId);
+        }}
+        onCancel={() => setConfirmDeleteProjectId(null)}
+      />
     </div>
   );
 }

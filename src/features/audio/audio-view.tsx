@@ -34,6 +34,7 @@ import {
 import type { AudioAsset, AudioAssetCategory } from "@/types/studio";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Card,
   CardContent,
@@ -513,39 +514,16 @@ export function AudioView() {
                         แก้ชื่อ
                       </Button>
 
-                      {confirmDeleteId === asset.id ? (
-                        <div className="flex items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="destructive"
-                            size="sm"
-                            className="min-h-9"
-                            onClick={() => void handleDelete(asset.id)}
-                          >
-                            ยืนยันลบ
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            className="min-h-9"
-                            onClick={() => setConfirmDeleteId(null)}
-                          >
-                            ยกเลิก
-                          </Button>
-                        </div>
-                      ) : (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="min-h-9 text-slate-400 hover:text-red-400"
-                          onClick={() => setConfirmDeleteId(asset.id)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          ลบ
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-9 text-slate-400 hover:text-red-400"
+                        onClick={() => setConfirmDeleteId(asset.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        ลบ
+                      </Button>
                     </div>
 
                     <Button
@@ -564,6 +542,18 @@ export function AudioView() {
           })}
         </div>
       )}
+      {/* 2-Step Confirmation Modal: Delete Audio Asset */}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteId)}
+        title="ยืนยันการลบไฟล์เสียง?"
+        description={`ไฟล์เสียง "${audioAssets?.find((a) => a.id === confirmDeleteId)?.name ?? ""}" จะถูกลบออกจากคลังในเครื่องอย่างถาวร`}
+        confirmLabel="ยืนยันลบไฟล์เสียง"
+        onConfirm={async () => {
+          if (!confirmDeleteId) return;
+          await handleDelete(confirmDeleteId);
+        }}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
     </div>
   );
 }

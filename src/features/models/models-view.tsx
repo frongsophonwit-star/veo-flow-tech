@@ -2,7 +2,16 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { CheckCircle2, Cpu, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Cpu,
+  Home,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
+import { useAuth } from "@/components/auth/auth-provider";
 import {
   ACTIVE_VIDEO_MODEL_KEY,
   VIDEO_MODEL_REGISTRY,
@@ -31,11 +40,15 @@ interface AiStatusResponse {
 }
 
 export function ModelsView() {
+  const { user, loading: authLoading } = useAuth();
+  const isOwner = user?.role === "owner";
+
   const [status, setStatus] = React.useState<AiStatusResponse | null>(null);
   const [testing, setTesting] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const checkConnections = React.useCallback(async () => {
+    if (!isOwner) return;
     setTesting(true);
     setErrorMsg(null);
     try {
@@ -51,9 +64,10 @@ export function ModelsView() {
     } finally {
       setTesting(false);
     }
-  }, []);
+  }, [isOwner]);
 
   React.useEffect(() => {
+    if (!isOwner) return;
     let active = true;
     fetch("/api/ai/status", { cache: "no-store" })
       .then((res) => (res.ok ? (res.json() as Promise<AiStatusResponse>) : null))
@@ -64,7 +78,43 @@ export function ModelsView() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isOwner]);
+
+  if (authLoading) {
+    return (
+      <div className="max-w-md mx-auto py-16 text-center text-sm text-slate-400">
+        กำลังตรวจสอบสิทธิ์การเข้าถึง...
+      </div>
+    );
+  }
+
+  if (!isOwner) {
+    return (
+      <div className="max-w-md mx-auto py-14">
+        <Card className="border-slate-800/90 bg-slate-900/80 text-center">
+          <CardContent className="p-7 space-y-4">
+            <div className="mx-auto h-12 w-12 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-center">
+              <Lock className="h-5 w-5 text-slate-300" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-lg font-bold text-white">
+                หน้านี้สงวนไว้สำหรับผู้ดูแลระบบเท่านั้น
+              </h1>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                คุณสามารถใช้งานหน้าตัดต่อและเครื่องมือสร้างคลิปได้ตามปกติจากหน้าหลัก
+              </p>
+            </div>
+            <Link href="/" className="inline-block">
+              <Button type="button" className="min-h-[44px] px-5">
+                <Home className="h-4 w-4" />
+                กลับหน้าหลัก
+              </Button>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   const h3 = VIDEO_MODEL_REGISTRY[ACTIVE_VIDEO_MODEL_KEY];
   const falConnected = status?.providers.fal.configured ?? false;
