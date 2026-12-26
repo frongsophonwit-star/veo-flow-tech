@@ -1,8 +1,15 @@
 "use client";
 
 import type { FFmpeg } from "@ffmpeg/ffmpeg";
-import type { ExportFps, ExportResolution } from "@/lib/auth/entitlements";
+import type { ExportFps } from "@/lib/auth/entitlements";
 import type { EditorAspectRatio, EditorProject, EditorShot } from "@/types/studio";
+import {
+  buildFastScaleFilter,
+  buildFastVideoEncodeArgs,
+  canUseStreamCopy,
+  inspectXfadeSeams,
+  type RenderResolution,
+} from "./export-speed";
 import {
   computeTimelineLayout,
   getShotSourceDuration,
@@ -29,9 +36,11 @@ import {
 } from "./ffmpeg-audio-builder";
 
 export interface RenderProjectOptions {
-  resolution: ExportResolution;
+  resolution: RenderResolution;
   fps: ExportFps;
   watermarkText?: string | null;
+  preferStreamCopy?: boolean;
+  fastMode?: boolean;
   audioMixer?: EditorAudioMixerState;
   onProgress?: (percent: number, stage: string) => void;
   signal?: AbortSignal;
@@ -73,14 +82,16 @@ export function buildAutoDuckingVolumeFilter(
 
 const RESOLUTION_DIMENSIONS: Record<
   EditorAspectRatio,
-  Record<ExportResolution, { width: number; height: number }>
+  Record<RenderResolution, { width: number; height: number }>
 > = {
   "16:9": {
+    "540p": { width: 960, height: 540 },
     "720p": { width: 1280, height: 720 },
     "1080p": { width: 1920, height: 1080 },
     "4k": { width: 3840, height: 2160 },
   },
   "9:16": {
+    "540p": { width: 540, height: 960 },
     "720p": { width: 720, height: 1280 },
     "1080p": { width: 1080, height: 1920 },
     "4k": { width: 2160, height: 3840 },
@@ -316,10 +327,18 @@ class LocalVideoRenderEngine {
       resolution,
       fps,
       watermarkText = null,
+      preferStreamCopy = false,
+      fastMode,
       audioMixer: rawAudioMixer = DEFAULT_AUDIO_MIXER_STATE,
       onProgress,
       signal,
     } = options;
+    const useFastEncode =
+      fastMode ?? (resolution === "540p" || resolution === "720p");
+    const videoEncodeArgs = buildFastVideoEncodeArgs({
+      fps,
+      fastMode: useFastEncode,
+    });
     // Preview Master Mute is for monitoring ONLY — never silently mute exported MP4s!
     const audioMixer: EditorAudioMixerState = {
       ...rawAudioMixer,
@@ -346,6 +365,162 @@ class LocalVideoRenderEngine {
       const { fetchFile } = await import("@ffmpeg/util");
       const { width, height } = RESOLUTION_DIMENSIONS[project.aspectRatio][resolution];
 
+      // Step 0: True Zero-Reencode Stream Copy Fast-Path (-c:v copy) when eligible
+      const eligibleForStreamCopy = canUseStreamCopy(project, {
+        watermarkText,
+        preferStreamCopy,
+      });
+
+      if (eligibleForStreamCopy) {
+        assertNotAborted(signal);
+        onProgress?.(
+          15,
+          "กำลังส่งออกด้วยโหมดด่วนพิเศษ (ไม่ต้องเรนเดอร์ภาพใหม่)..."
+        );
+
+        try {
+          const fastInputs: string[] = [];
+          for (let i = 0; i < timelineItems.length; i += 1) {
+            assertNotAborted(signal);
+            const { shot } = timelineItems[i];
+            const { bytes, ext } = await this.resolveShotBytes(shot, mediaBlobs);
+            const fastIn = `fast_in_${i}.${ext}`;
+            tempFiles.push(fastIn);
+            await ffmpeg.writeFile(fastIn, bytes, { signal });
+            fastInputs.push(fastIn);
+          }
+
+          let fastBaseFile = fastInputs[0];
+          if (fastInputs.length > 1) {
+            const fastList = "fast_concat.txt";
+            const fastConcatOut = "fast_concat.mp4";
+            tempFiles.push(fastList, fastConcatOut);
+            await ffmpeg.writeFile(
+              fastList,
+              fastInputs.map((f) => `file '${f}'`).join("\n"),
+              { signal }
+            );
+            onProgress?.(55, "กำลังเชื่อมต่อคลิปแบบด่วนพิเศษ (-c:v copy)...");
+            const fastCode = await ffmpeg.exec(
+              [
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                fastList,
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-ar",
+                "44100",
+                "-ac",
+                "2",
+                "-movflags",
+                "+faststart",
+                fastConcatOut,
+              ],
+              -1,
+              { signal }
+            );
+            if (fastCode !== 0) {
+              throw new Error("STREAM_COPY_FALLBACK");
+            }
+            fastBaseFile = fastConcatOut;
+          }
+
+          const fastOverlays: AudioOverlayMixSpec[] = [];
+          const fastVoiceIntervals: VoiceDuckingInterval[] = [];
+          const voiceSilencedFast = isTrackSilencedByMixer("a1Voice", audioMixer);
+          for (let i = 0; i < timelineItems.length; i += 1) {
+            if (voiceSilencedFast) break;
+            const item = timelineItems[i];
+            if (!item.shot.voiceAssetId || item.shot.voiceVolume <= 0) continue;
+            const blob = audioBlobs.get(item.shot.voiceAssetId);
+            if (!blob) continue;
+            const ext = getExtensionFromMime(blob.type, "mp3");
+            const fn = `fast_voice_${i}.${ext}`;
+            tempFiles.push(fn);
+            await ffmpeg.writeFile(fn, await fetchFile(blob), { signal });
+            const vStart = item.timelineStartSec + Math.max(0, item.shot.voiceOffsetSec);
+            const vDur = audioDurations?.get(item.shot.voiceAssetId) || item.effectiveDurationSec;
+            fastVoiceIntervals.push({ startSec: vStart, endSec: vStart + Math.max(0.2, vDur) });
+            fastOverlays.push({
+              fileName: fn,
+              trackKind: "voice",
+              delayMs: Math.max(0, Math.round(vStart * 1000)),
+              trimStartSec: 0,
+              volume: Math.min(2, Math.max(0, item.shot.voiceVolume)),
+            });
+          }
+
+          for (let i = 0; i < project.bgmTracks.length; i += 1) {
+            const tr = project.bgmTracks[i];
+            const tk = tr.trackType === "sfx" ? "a3Sfx" : "a2Bgm";
+            if (isTrackSilencedByMixer(tk, audioMixer) || tr.muted || tr.volume <= 0) continue;
+            const blob = audioBlobs.get(tr.audioAssetId);
+            if (!blob) continue;
+            const ext = getExtensionFromMime(blob.type, "mp3");
+            const fn = `fast_track_${i}.${ext}`;
+            tempFiles.push(fn);
+            await ffmpeg.writeFile(fn, await fetchFile(blob), { signal });
+            const isLoop = Boolean(tr.loop);
+            const startSec = Math.max(0, tr.startTimeSec);
+            fastOverlays.push({
+              fileName: fn,
+              trackKind: tr.trackType,
+              delayMs: Math.max(0, Math.round(startSec * 1000)),
+              trimStartSec: isLoop ? 0 : Math.max(0, tr.trimStartSec),
+              trimEndSec: !isLoop && tr.trimEndSec > tr.trimStartSec ? tr.trimEndSec : undefined,
+              volume: Math.min(2, Math.max(0, tr.volume)),
+              loop: isLoop,
+              loopTargetDurationSec: isLoop
+                ? Math.max(0.2, Math.max(tr.trimEndSec - tr.trimStartSec, totalDurationSec - startSec))
+                : undefined,
+            });
+          }
+
+          let fastFinalFile = fastBaseFile;
+          if (fastOverlays.length > 0) {
+            onProgress?.(78, `กำลังผสมเสียงแบบด่วนพิเศษ (${fastOverlays.length} แทร็ก)...`);
+            fastFinalFile = "fast_final.mp4";
+            tempFiles.push(fastFinalFile);
+            const fastMixArgs = buildFinalAudioMixArgs({
+              baseVideoFile: fastBaseFile,
+              outputFile: fastFinalFile,
+              totalDurationSec,
+              watermarkFile: null,
+              overlays: fastOverlays,
+              autoDucking: Boolean(project.autoDucking),
+              duckingLevel: project.duckingLevel ?? 0.25,
+              voiceDuckIntervals: fastVoiceIntervals,
+            });
+            const fastMixCode = await ffmpeg.exec(fastMixArgs, -1, { signal });
+            if (fastMixCode !== 0) {
+              throw new Error("STREAM_COPY_FALLBACK");
+            }
+          }
+
+          onProgress?.(95, "กำลังจัดเตรียมไฟล์ MP4...");
+          const fastRaw = await ffmpeg.readFile(fastFinalFile, undefined, { signal });
+          const fastBytes =
+            fastRaw instanceof Uint8Array
+              ? new Uint8Array(fastRaw)
+              : new TextEncoder().encode(fastRaw);
+          onProgress?.(100, "ส่งออกด้วยโหมดด่วนพิเศษเสร็จสมบูรณ์!");
+          return new Blob([fastBytes.buffer], { type: "video/mp4" });
+        } catch (fastErr) {
+          if (signal?.aborted) throw fastErr;
+          onProgress?.(
+            12,
+            `พบคลิปต่างรูปแบบ กำลังสลับเป็นโหมดเรนเดอร์ ${resolution} · ${fps}fps...`
+          );
+        }
+      }
+
       // Step 1: Trim + speed + frameFit + color filters + fade-black + Thai PNG overlay per shot
       const segmentFiles: string[] = [];
       for (let i = 0; i < timelineItems.length; i++) {
@@ -355,7 +530,10 @@ class LocalVideoRenderEngine {
         const shotLabel = `ช็อตที่ ${i + 1}/${timelineItems.length} (${shot.title})`;
 
         const basePercent = 10 + Math.round((i / timelineItems.length) * 52);
-        onProgress?.(basePercent, `กำลังประมวลผล ${shotLabel}...`);
+        onProgress?.(
+          basePercent,
+          `กำลังเรนเดอร์ ${resolution} · ${fps}fps — ${shotLabel}...`
+        );
 
         const { bytes, ext } = await this.resolveShotBytes(shot, mediaBlobs);
         const inFile = `in_shot_${i}.${ext}`;
@@ -440,8 +618,8 @@ class LocalVideoRenderEngine {
               preSpeedFilters.length > 0 ? `${preSpeedFilters.join(",")},` : "";
             const baseGraph =
               `[0:v]${preStr}split[bg][fg];` +
-              `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},boxblur=20:5,eq=brightness=-0.08[bgb];` +
-              `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease[fgs];` +
+              `[bg]scale=${width}:${height}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${width}:${height},boxblur=20:5,eq=brightness=-0.08[bgb];` +
+              `[fg]scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=fast_bilinear[fgs];` +
               `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=${fps}${postStr}[vbase]`;
             if (pngInputIdx !== null) {
               return {
@@ -457,10 +635,7 @@ class LocalVideoRenderEngine {
             };
           }
 
-          const scaleFilter =
-            frameFit === "cover"
-              ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps}`
-              : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=${fps}`;
+          const scaleFilter = `${buildFastScaleFilter({ width, height, frameFit })},fps=${fps}`;
 
           const linear = [...preSpeedFilters, scaleFilter, ...postFilters].join(",");
           if (pngInputIdx !== null) {
@@ -543,12 +718,7 @@ class LocalVideoRenderEngine {
           }
 
           args.push(
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
+            ...videoEncodeArgs,
             "-c:a",
             "aac",
             "-ar",
@@ -602,12 +772,7 @@ class LocalVideoRenderEngine {
           }
 
           silentArgs.push(
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
+            ...videoEncodeArgs,
             "-c:a",
             "aac",
             "-ar",
@@ -652,9 +817,9 @@ class LocalVideoRenderEngine {
       let adjustedTotalDurationSec = totalDurationSec;
 
       if (segmentFiles.length > 1) {
-        const hasXfadeTransition = timelineItems.slice(0, -1).some((it) => {
-          return mapTransitionToFfmpegXfade(getShotTransitionOut(it.shot)) !== null;
-        });
+        const { hasAnyXfade: hasXfadeTransition } = inspectXfadeSeams(
+          timelineItems.map((it) => it.shot)
+        );
 
         let xfadeSucceeded = false;
         if (hasXfadeTransition) {

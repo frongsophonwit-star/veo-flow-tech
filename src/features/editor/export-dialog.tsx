@@ -20,6 +20,10 @@ import {
 import { useAuth } from "@/components/auth/auth-provider";
 import { renderEngine } from "@/lib/video/render-engine";
 import {
+  canUseStreamCopy,
+  type RenderResolution,
+} from "@/lib/video/export-speed";
+import {
   computeTimelineLayout,
   formatDurationShort,
 } from "@/lib/video/media-helpers";
@@ -38,7 +42,8 @@ interface ExportDialogProps {
   audioMixer?: EditorAudioMixerState;
 }
 
-const RESOLUTION_LABELS: Record<ExportResolution, { label: string; hint: string }> = {
+const RESOLUTION_LABELS: Record<RenderResolution, { label: string; hint: string }> = {
+  "540p": { label: "540p ไวมาก", hint: "โหมดไวมาก · ประหยัดเวลา" },
   "720p": { label: "720p HD", hint: "เรนเดอร์เร็ว เหมาะกับมือถือ" },
   "1080p": { label: "1080p Full HD", hint: "คมชัดมาตรฐาน แนะนำ" },
   "4k": { label: "4K Ultra HD", hint: "คมชัดสูงสุด (ใช้ RAM สูง)" },
@@ -54,15 +59,28 @@ export function ExportDialog({
 }: ExportDialogProps) {
   const { user, entitlements, isFirebaseConfigured, signIn } = useAuth();
 
-  const [resolution, setResolution] = React.useState<ExportResolution>(
-    entitlements.allowedResolutions.includes("1080p") ? "1080p" : "720p"
+  const [resolution, setResolution] = React.useState<RenderResolution>(
+    entitlements.allowedResolutions.includes("1080p") ? "720p" : "720p"
   );
-  const [fps, setFps] = React.useState<ExportFps>(30);
+  const [fps, setFps] = React.useState<ExportFps>(24);
+  const [preferStreamCopy, setPreferStreamCopy] = React.useState<boolean>(true);
   const [pricingModalOpen, setPricingModalOpen] = React.useState(false);
 
-  // Auto-clamp resolution whenever entitlements change (e.g. Guest/Free -> 720p)
+  const streamCopyEligible = React.useMemo(
+    () =>
+      canUseStreamCopy(project, {
+        watermarkText: entitlements.watermarkText,
+        preferStreamCopy,
+      }),
+    [project, entitlements.watermarkText, preferStreamCopy]
+  );
+
+  // Auto-clamp resolution whenever entitlements change (540p is always allowed for all tiers)
   React.useEffect(() => {
-    if (!entitlements.allowedResolutions.includes(resolution)) {
+    if (
+      resolution !== "540p" &&
+      !entitlements.allowedResolutions.includes(resolution as ExportResolution)
+    ) {
       setResolution("720p");
     }
   }, [entitlements.allowedResolutions, resolution]);
@@ -143,6 +161,8 @@ export function ExportDialog({
           resolution,
           fps,
           watermarkText: entitlements.watermarkText,
+          preferStreamCopy,
+          fastMode: resolution === "540p" || resolution === "720p",
           audioMixer,
           onProgress: (pct, stage) => {
             setProgress(pct);
@@ -322,21 +342,52 @@ export function ExportDialog({
             </div>
           </div>
 
+          {/* Active Export Speed Mode Indicator */}
+          <div className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold text-cyan-200 truncate">
+                {streamCopyEligible
+                  ? "โหมดด่วนพิเศษพร้อมใช้งาน (ต่อคลิปไม่เรนเดอร์ใหม่)"
+                  : `โหมดเรนเดอร์ความเร็วสูง (${resolution} · ${fps}fps)`}
+              </p>
+              <p className="text-[11px] text-slate-400">
+                {streamCopyEligible
+                  ? "ใช้ -c:v copy เสร็จไว ~2–5 วินาที (ยังคงเสียงพากย์/เพลงครบ)"
+                  : "ใช้ fast_bilinear + ultrafast ลดเวลาเรนเดอร์บนเบราว์เซอร์"}
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-cyan-100 shrink-0 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={preferStreamCopy}
+                disabled={isRendering}
+                onChange={(e) => setPreferStreamCopy(e.target.checked)}
+                className="accent-cyan-400"
+              />
+              ด่วนพิเศษ
+            </label>
+          </div>
+
           {/* Resolution Selector */}
           <div className="space-y-2">
             <label className="text-xs font-semibold text-slate-300">
               ความละเอียด (Resolution)
             </label>
-            <div className="grid grid-cols-3 gap-2">
-              {(["720p", "1080p", "4k"] as ExportResolution[]).map((res) => {
-                const allowed = entitlements.allowedResolutions.includes(res);
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(["540p", "720p", "1080p", "4k"] as RenderResolution[]).map((res) => {
+                const allowed =
+                  res === "540p" ||
+                  entitlements.allowedResolutions.includes(res as ExportResolution);
                 const selected = resolution === res;
                 return (
                   <button
                     key={res}
                     type="button"
                     disabled={isRendering || !allowed}
-                    onClick={() => setResolution(res)}
+                    onClick={() => {
+                      setResolution(res);
+                      if (res === "540p") setFps(24);
+                    }}
                     className={cn(
                       "rounded-xl border p-2.5 text-left transition-colors cursor-pointer disabled:opacity-45",
                       selected
@@ -384,7 +435,7 @@ export function ExportDialog({
                         : "border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-700"
                     )}
                   >
-                    {f} FPS {f === 24 ? "(สไตล์ภาพยนตร์)" : "(ลื่นไหลมาตรฐาน)"}
+                    {f} fps {f === 24 ? "(เร็วกว่า 25%)" : "(ลื่นไหลมาตรฐาน)"}
                   </button>
                 );
               })}

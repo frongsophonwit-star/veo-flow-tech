@@ -14,6 +14,12 @@ import {
   buildSilentClipInputArgs,
 } from "@/lib/video/ffmpeg-audio-builder";
 import {
+  buildFastScaleFilter,
+  buildFastVideoEncodeArgs,
+  canUseStreamCopy,
+  inspectXfadeSeams,
+} from "@/lib/video/export-speed";
+import {
   applyTransitionToAllSeams,
   updateSeamTransition,
 } from "@/lib/video/effects";
@@ -570,5 +576,97 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
     expect(mixArgs).toContain("aac");
     expect(mixArgs).toContain("192k");
     expect(mixArgs).toContain("+faststart");
+  });
+
+  it("16. canUseStreamCopy returns true for clean hard-cut MP4s and false when transitions, filters, or subtitles exist", () => {
+    const clean1 = makeShot("c1", "คลิป 1", 0);
+    const clean2 = makeShot("c2", "คลิป 2", 1);
+    expect(canUseStreamCopy(makeProject([clean1, clean2]))).toBe(true);
+
+    // Active transition -> false
+    expect(
+      canUseStreamCopy(
+        makeProject([{ ...clean1, transitionOut: "fade-black" }, clean2])
+      )
+    ).toBe(false);
+
+    // Color filter -> false
+    expect(
+      canUseStreamCopy(
+        makeProject([{ ...clean1, filterPreset: "scifi" }, clean2])
+      )
+    ).toBe(false);
+
+    // Subtitle overlay -> false
+    expect(
+      canUseStreamCopy(
+        makeProject([
+          {
+            ...clean1,
+            textOverlay: {
+              text: "สวัสดี",
+              position: "bottom",
+              fontSize: "md",
+              color: "#ffffff",
+              bgOpacity: 0.6,
+            },
+          },
+          clean2,
+        ])
+      )
+    ).toBe(false);
+
+    // Watermark -> false
+    expect(
+      canUseStreamCopy(makeProject([clean1, clean2]), {
+        watermarkText: "VEO FLOW TECH",
+      })
+    ).toBe(false);
+  });
+
+  it("17. Fast re-encode helpers use flags=fast_bilinear, -preset ultrafast, and respect 24 vs 30 fps", () => {
+    const scaleFilter = buildFastScaleFilter({
+      width: 1280,
+      height: 720,
+      frameFit: "contain",
+    });
+    expect(scaleFilter).toContain("flags=fast_bilinear");
+
+    // Skips redundant scaling when dimensions already match
+    const skipScale = buildFastScaleFilter({
+      width: 1280,
+      height: 720,
+      sourceWidth: 1280,
+      sourceHeight: 720,
+    });
+    expect(skipScale).toBe("setsar=1");
+
+    const args24 = buildFastVideoEncodeArgs({ fps: 24, fastMode: true });
+    expect(args24).toContain("-r");
+    expect(args24).toContain("24");
+    expect(args24).toContain("ultrafast");
+    expect(args24).toContain("-x264-params");
+
+    const args30 = buildFastVideoEncodeArgs({ fps: 30, fastMode: false });
+    expect(args30).toContain("30");
+    expect(args30).not.toContain("-x264-params");
+  });
+
+  it("18. inspectXfadeSeams skips xfade completely when all seams are hard cuts (none)", () => {
+    const s1 = makeShot("s1", "ฉาก 1", 0);
+    const s2 = makeShot("s2", "ฉาก 2", 1);
+    const s3 = makeShot("s3", "ฉาก 3", 2);
+
+    const hardCutPlan = inspectXfadeSeams([s1, s2, s3]);
+    expect(hardCutPlan.hasAnyXfade).toBe(false);
+    expect(hardCutPlan.xfadeSeamIndices).toEqual([]);
+
+    const mixedPlan = inspectXfadeSeams([
+      { ...s1, transitionOut: "slide-left" },
+      s2,
+      s3,
+    ]);
+    expect(mixedPlan.hasAnyXfade).toBe(true);
+    expect(mixedPlan.xfadeSeamIndices).toEqual([0]);
   });
 });
