@@ -3,81 +3,100 @@
 import * as React from "react";
 import Link from "next/link";
 import { useLiveQuery } from "dexie-react-hooks";
-import { createSafeId } from "@/lib/utils/id";
 import {
-  AlertCircle,
+  Camera,
+  Check,
   CheckCircle2,
+  ChevronRight,
+  Copy,
   Download,
   Film,
   ImagePlus,
+  KeyRound,
   Loader2,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Type,
+  Video,
   Volume2,
+  Wand2,
   XCircle,
 } from "lucide-react";
+import { createSafeId } from "@/lib/utils/id";
 import {
   attachImageAssetToScene,
   createGenerationRecord,
-  createProject,
-  createScene,
   db,
-  deleteProjectCascade,
-  deleteScene,
-  duplicateScene,
   ensureInitialProjectAndScene,
   ensureProjectHasScene,
   removeImageFromScene,
-  renameProject,
   updateGenerationRecord,
   updateScene,
 } from "@/lib/db/database";
 import {
   ASPECT_RATIO_OPTIONS,
   DURATION_OPTIONS,
-  EMPTY_PROMPT_STRUCTURE,
   RESOLUTION_OPTIONS,
   STYLE_PRESETS,
 } from "@/config/studio-config";
+import {
+  CAMERA_MOVEMENT_OPTIONS,
+  DEFAULT_MOTION_LAB_SETTINGS,
+} from "@/config/motion-config";
 import {
   ACTIVE_VIDEO_MODEL_KEY,
   estimateGenerationCostUsd,
   VIDEO_MODEL_REGISTRY,
 } from "@/config/provider-registry";
+import { buildByokHeaders, getByokKeys } from "@/lib/ai/byok-storage";
+import { getCurrentIdToken } from "@/lib/firebase/client";
 import { logAndFormatError } from "@/lib/errors/studio-error";
 import type {
   AspectRatio,
   DurationOption,
   GenerationRecord,
   GenerationStatus,
-  PromptStructure,
   StudioMode,
   VisualStylePreset,
 } from "@/types/studio";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import type { CameraMovementType } from "@/types/motion";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { ProjectSceneBar } from "./project-scene-bar";
+import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { ImageUploadPanel } from "./image-upload-panel";
-import { PromptEditorPanel } from "./prompt-editor-panel";
 import { CostConfirmationDialog } from "./cost-confirmation-dialog";
 
 const ACTIVE_PROJECT_KEY = "veo_flow_active_project_id";
 const ACTIVE_SCENE_KEY = "veo_flow_active_scene_id";
+const STUDIO_DRAFT_KEY = "veo-flow-studio-draft-v1";
+
+type StudioSheet = null | "camera" | "model" | "advanced";
+type PromptTab = "primary" | "enhanced";
+
+interface StudioDraft {
+  promptText: string;
+  enhancedPromptEn: string;
+  negativePromptEn: string;
+  mode: StudioMode;
+  aspectRatio: AspectRatio;
+  durationSeconds: DurationOption;
+  resolution: "480P" | "768P" | "1080P";
+  stylePreset: VisualStylePreset;
+  cameraMovement: CameraMovementType;
+  generateAudio: boolean;
+  updatedAt: number;
+}
 
 const STATUS_LABELS_TH: Record<
   GenerationStatus,
-  { label: string; variant: "default" | "secondary" | "success" | "warning" | "destructive" }
+  {
+    label: string;
+    variant: "default" | "secondary" | "success" | "warning" | "destructive";
+  }
 > = {
   waiting: { label: "รอส่งคำสั่ง", variant: "secondary" },
-  queued: { label: "อยู่ในคิว fal.ai", variant: "warning" },
+  queued: { label: "อยู่ในคิว AI", variant: "warning" },
   processing: { label: "กำลังสร้างวิดีโอ...", variant: "default" },
   completed: { label: "สร้างเสร็จสมบูรณ์", variant: "success" },
   failed: { label: "สร้างไม่สำเร็จ", variant: "destructive" },
@@ -93,31 +112,72 @@ interface ProviderStatusPayload {
 
 export function StudioView() {
   const projects = useLiveQuery(
-    () => db.projects.orderBy("updatedAt").reverse().toArray(),
+    () =>
+      typeof window === "undefined"
+        ? []
+        : db.projects.orderBy("updatedAt").reverse().toArray(),
     []
   );
 
-  const [selectedProjectId, setSelectedProjectId] = React.useState<string>(
-    () =>
-      typeof window !== "undefined"
-        ? (window.sessionStorage.getItem(ACTIVE_PROJECT_KEY) ?? "")
-        : ""
-  );
-  const [selectedSceneId, setSelectedSceneId] = React.useState<string>(() =>
-    typeof window !== "undefined"
-      ? (window.sessionStorage.getItem(ACTIVE_SCENE_KEY) ?? "")
-      : ""
-  );
+  const [selectedProjectId, setSelectedProjectId] = React.useState<string>("");
+  const [selectedSceneId, setSelectedSceneId] = React.useState<string>("");
+  const [activeSheet, setActiveSheet] = React.useState<StudioSheet>(null);
+  const [promptTab, setPromptTab] = React.useState<PromptTab>("primary");
+
+  // Local draft state for instant typing + localStorage auto-save
+  const [draftPrompt, setDraftPrompt] = React.useState("");
+  const [draftLoaded, setDraftLoaded] = React.useState(false);
+  const [draftSavedLabel, setDraftSavedLabel] = React.useState(false);
 
   const [providerStatus, setProviderStatus] =
     React.useState<ProviderStatusPayload | null>(null);
+  const [hasByokFal, setHasByokFal] = React.useState(false);
+  const [hasByokGemini, setHasByokGemini] = React.useState(false);
+
+  const [enhancing, setEnhancing] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [submittingJob, setSubmittingJob] = React.useState(false);
   const [pollingJob, setPollingJob] = React.useState(false);
-  const [studioError, setStudioError] = React.useState<string | null>(null);
+
+  // Friendly fallback card (instead of raw red error banner)
+  const [fallbackNotice, setFallbackNotice] = React.useState<string | null>(null);
+  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const pendingNonceRef = React.useRef<string | null>(null);
 
-  // Check real server-side API configuration status
+  const showToast = React.useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  }, []);
+
+  // Hydrate session selection, BYOK status, and local draft safely on client
+  React.useEffect(() => {
+    const savedProj = window.sessionStorage.getItem(ACTIVE_PROJECT_KEY) ?? "";
+    const savedScene = window.sessionStorage.getItem(ACTIVE_SCENE_KEY) ?? "";
+    if (savedProj) setSelectedProjectId(savedProj);
+    if (savedScene) setSelectedSceneId(savedScene);
+
+    const keys = getByokKeys();
+    setHasByokFal(Boolean(keys.falKey));
+    setHasByokGemini(Boolean(keys.geminiKey));
+
+    try {
+      const raw = window.localStorage.getItem(STUDIO_DRAFT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<StudioDraft>;
+        if (typeof parsed.promptText === "string") {
+          setDraftPrompt(parsed.promptText);
+          setDraftSavedLabel(true);
+        }
+      }
+    } catch {
+      // Ignore malformed draft
+    }
+    setDraftLoaded(true);
+  }, []);
+
+  // Check server-side API status
   React.useEffect(() => {
     let active = true;
     fetch("/api/ai/status")
@@ -150,7 +210,7 @@ export function StudioView() {
 
   const scenes = useLiveQuery(
     async () => {
-      if (!activeProjectId) return undefined;
+      if (typeof window === "undefined" || !activeProjectId) return undefined;
       return db.scenes
         .where("projectId")
         .equals(activeProjectId)
@@ -171,6 +231,15 @@ export function StudioView() {
     return scenes.find((s) => s.id === selectedSceneId) ?? scenes[0];
   }, [scenes, selectedSceneId]);
 
+  // Sync draft prompt from active scene if draft is empty
+  React.useEffect(() => {
+    if (!draftLoaded || !activeScene) return;
+    const scenePrimary = activeScene.promptTh?.trim() || activeScene.promptEn?.trim() || "";
+    if (!draftPrompt && scenePrimary) {
+      setDraftPrompt(scenePrimary);
+    }
+  }, [draftLoaded, activeScene, draftPrompt]);
+
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     if (activeProjectId) {
@@ -183,15 +252,15 @@ export function StudioView() {
 
   const sceneImageAsset = useLiveQuery(
     () =>
-      activeScene?.imageAssetId
-        ? db.media_assets.get(activeScene.imageAssetId)
-        : undefined,
+      typeof window === "undefined" || !activeScene?.imageAssetId
+        ? undefined
+        : db.media_assets.get(activeScene.imageAssetId),
     [activeScene?.imageAssetId]
   );
 
   const sceneGenerations = useLiveQuery(
     async () => {
-      if (!activeScene?.id) return [];
+      if (typeof window === "undefined" || !activeScene?.id) return [];
       const list = await db.generations
         .where("sceneId")
         .equals(activeScene.id)
@@ -235,12 +304,22 @@ export function StudioView() {
       : "768P";
   const generateAudio: boolean = activeScene?.generateAudio ?? false;
   const stylePreset: VisualStylePreset = activeScene?.stylePreset ?? "cinematic";
-  const structure: PromptStructure =
-    activeScene?.structure ?? EMPTY_PROMPT_STRUCTURE;
+  const cameraMovement: CameraMovementType =
+    activeScene?.motionSettings?.camera.movement ?? "static";
+  const enhancedPromptEn = activeScene?.enhancedPromptEn ?? "";
+  const negativePromptEn = activeScene?.negativePromptEn ?? "";
 
-  const effectivePromptEn = (
-    activeScene?.enhancedPromptEn?.trim() ||
+  const currentCameraOption =
+    CAMERA_MOVEMENT_OPTIONS.find((opt) => opt.id === cameraMovement) ??
+    CAMERA_MOVEMENT_OPTIONS[0];
+  const currentStyleOption =
+    STYLE_PRESETS.find((opt) => opt.id === stylePreset) ?? STYLE_PRESETS[0];
+
+  const effectivePromptForRun = (
+    enhancedPromptEn.trim() ||
+    draftPrompt.trim() ||
     activeScene?.promptEn?.trim() ||
+    activeScene?.promptTh?.trim() ||
     ""
   ).trim();
 
@@ -250,13 +329,150 @@ export function StudioView() {
     durationSeconds: duration,
   });
 
-  const falConnected = providerStatus?.providers.fal.configured ?? false;
+  const falConnected =
+    (providerStatus?.providers.fal.configured ?? false) || hasByokFal;
+  const geminiConnected =
+    (providerStatus?.providers.gemini.configured ?? false) || hasByokGemini;
+
+  // Auto-save draft to localStorage whenever core studio fields change
+  React.useEffect(() => {
+    if (!draftLoaded) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: StudioDraft = {
+          promptText: draftPrompt,
+          enhancedPromptEn,
+          negativePromptEn,
+          mode,
+          aspectRatio,
+          durationSeconds: duration,
+          resolution,
+          stylePreset,
+          cameraMovement,
+          generateAudio,
+          updatedAt: Date.now(),
+        };
+        window.localStorage.setItem(STUDIO_DRAFT_KEY, JSON.stringify(payload));
+        setDraftSavedLabel(true);
+      } catch {
+        // Ignore storage errors
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftLoaded,
+    draftPrompt,
+    enhancedPromptEn,
+    negativePromptEn,
+    mode,
+    aspectRatio,
+    duration,
+    resolution,
+    stylePreset,
+    cameraMovement,
+    generateAudio,
+  ]);
+
+  const handlePrimaryPromptChange = (value: string) => {
+    setDraftPrompt(value);
+    setFallbackNotice(null);
+    // Keep both promptTh and promptEn synced smoothly for single-box simplicity
+    const hasThai = /[\u0E00-\u0E7F]/.test(value);
+    patchActiveScene(
+      hasThai
+        ? { promptTh: value, promptEn: activeScene?.promptEn || value }
+        : { promptEn: value, promptTh: activeScene?.promptTh || value }
+    );
+  };
+
+  const handleSelectCameraMovement = (movement: CameraMovementType) => {
+    const base = activeScene?.motionSettings ?? DEFAULT_MOTION_LAB_SETTINGS;
+    patchActiveScene({
+      motionSettings: {
+        ...base,
+        camera: { ...base.camera, movement },
+      },
+    });
+  };
+
+  const handleCopyCurrentPrompt = async () => {
+    const text = effectivePromptForRun || draftPrompt.trim();
+    if (!text) {
+      showToast("ยังไม่มีข้อความพรอมต์ให้คัดลอก");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("คัดลอกพรอมต์แล้ว");
+    } catch {
+      showToast("ไม่สามารถคัดลอกได้ กรุณาคัดลอกด้วยตนเอง");
+    }
+  };
+
+  const handleEnhancePrompt = async () => {
+    const source = draftPrompt.trim();
+    if (!source) {
+      showToast("กรุณาพิมพ์คำอธิบายฉากก่อนปรับปรุงด้วย AI");
+      return;
+    }
+    setFallbackNotice(null);
+    setEnhancing(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...buildByokHeaders(),
+      };
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+
+      const res = await fetch("/api/ai/enhance-prompt", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          originalThaiPrompt: source,
+          originalEnglishPrompt: source,
+          negativePrompt: negativePromptEn,
+          visualStyle: stylePreset,
+          cameraGuidance: currentCameraOption.descriptionEn,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        enhancedEnglishPrompt?: string;
+        suggestedNegativePrompt?: string;
+        errorTh?: string;
+      };
+
+      if (!res.ok || !data.enhancedEnglishPrompt) {
+        setFallbackNotice(
+          data.errorTh ||
+            "ระบบ AI ปรับพรอมต์ยังไม่พร้อมใช้งานในโหมดนี้ คุณสามารถใส่คีย์ BYOK ส่วนตัว หรือคัดลอกพรอมต์ไปใช้งานต่อได้ทันที"
+        );
+        return;
+      }
+
+      patchActiveScene({
+        enhancedPromptEn: data.enhancedEnglishPrompt,
+        ...(data.suggestedNegativePrompt && !negativePromptEn.trim()
+          ? { negativePromptEn: data.suggestedNegativePrompt }
+          : {}),
+      });
+      setPromptTab("enhanced");
+      showToast("ปรับปรุงพรอมต์ด้วย AI เรียบร้อยแล้ว");
+    } catch {
+      setFallbackNotice(
+        "ยังไม่สามารถเชื่อมต่อ AI ปรับพรอมต์ได้ในขณะนี้ คุณสามารถตั้งค่าคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้ต่อได้"
+      );
+    } finally {
+      setEnhancing(false);
+    }
+  };
 
   const checkExistingGenerationStatus = React.useCallback(
     async (gen: GenerationRecord) => {
       if (!gen.requestId || pollingJob) return;
       setPollingJob(true);
-      setStudioError(null);
+      setFallbackNotice(null);
       try {
         const res = await fetch("/api/generations/status", {
           method: "POST",
@@ -274,8 +490,8 @@ export function StudioView() {
           errorTh?: string;
         };
         if (!res.ok) {
-          setStudioError(
-            data.errorTh || "ไม่สามารถตรวจสอบสถานะงานจาก fal.ai ได้"
+          setFallbackNotice(
+            data.errorTh || "ไม่สามารถตรวจสอบสถานะงานได้ในขณะนี้"
           );
           return;
         }
@@ -288,9 +504,9 @@ export function StudioView() {
         const formatted = logAndFormatError(
           "StudioView.checkStatus",
           err,
-          "เกิดข้อผิดพลาดระหว่างตรวจสอบสถานะงาน (สามารถกดตรวจสอบอีกครั้งได้โดยไม่ถูกคิดเงินซ้ำ)"
+          "เกิดข้อผิดพลาดระหว่างตรวจสอบสถานะงาน สามารถกดตรวจสอบอีกครั้งได้โดยไม่ถูกคิดเงินซ้ำ"
         );
-        setStudioError(formatted.userMessageTh);
+        setFallbackNotice(formatted.userMessageTh);
       } finally {
         setPollingJob(false);
       }
@@ -298,7 +514,6 @@ export function StudioView() {
     [pollingJob]
   );
 
-  // Automatic status polling every 5s while job is queued/processing
   React.useEffect(() => {
     if (
       !latestGeneration?.requestId ||
@@ -308,7 +523,6 @@ export function StudioView() {
     ) {
       return;
     }
-
     const timer = window.setInterval(() => {
       void checkExistingGenerationStatus(latestGeneration);
     }, 5000);
@@ -316,22 +530,18 @@ export function StudioView() {
   }, [latestGeneration, checkExistingGenerationStatus]);
 
   const handleOpenConfirm = () => {
-    setStudioError(null);
-    if (!falConnected) {
-      setStudioError(
-        "ยังไม่ได้ตั้งค่า FAL_KEY ในไฟล์ .env.local ฝั่งเซิร์ฟเวอร์ กรุณาตั้งค่าก่อนสร้างวิดีโอ"
-      );
-      return;
-    }
-    if (!effectivePromptEn || effectivePromptEn.length < 3) {
-      setStudioError(
-        "กรุณากรอกพรอมต์ภาษาอังกฤษ (หรือใช้ปุ่มปรับปรุงพรอมต์ด้วย Gemini) ก่อนเริ่มสร้างวิดีโอ"
-      );
+    setFallbackNotice(null);
+    if (!effectivePromptForRun || effectivePromptForRun.length < 3) {
+      showToast("กรุณาพิมพ์พรอมต์อธิบายฉากก่อนเริ่มสร้างวิดีโอ");
       return;
     }
     if (mode === "image-to-video" && !sceneImageAsset?.blob) {
-      setStudioError(
-        "โหมดภาพเป็นวิดีโอต้องอัปโหลดภาพต้นฉบับก่อนเริ่มสร้างวิดีโอ"
+      showToast("โหมดภาพเป็นวิดีโอต้องอัปโหลดภาพต้นฉบับก่อน");
+      return;
+    }
+    if (!falConnected) {
+      setFallbackNotice(
+        "ระบบสร้างวิดีโอ AI ฝั่งเซิร์ฟเวอร์ยังไม่เปิดใช้งานสำหรับผู้เยี่ยมชม คุณสามารถใส่คีย์ fal.ai ส่วนตัว (BYOK) หรือคัดลอกพรอมต์ไปใช้ต่อได้เลย"
       );
       return;
     }
@@ -342,14 +552,16 @@ export function StudioView() {
   const handleConfirmGenerate = async () => {
     if (!activeProject || !activeScene || submittingJob) return;
     setSubmittingJob(true);
-    setStudioError(null);
+    setFallbackNotice(null);
 
     try {
       let uploadedImageUrl: string | undefined;
+      const idToken = await getCurrentIdToken();
+      const byokHeaders = buildByokHeaders();
 
       if (mode === "image-to-video") {
         if (!sceneImageAsset?.blob) {
-          setStudioError("ไม่พบไฟล์ภาพต้นฉบับของฉากนี้");
+          showToast("ไม่พบไฟล์ภาพต้นฉบับของฉากนี้");
           setSubmittingJob(false);
           return;
         }
@@ -360,8 +572,12 @@ export function StudioView() {
             type: sceneImageAsset.mimeType,
           })
         );
+        const uploadHeaders: Record<string, string> = { ...byokHeaders };
+        if (idToken) uploadHeaders.Authorization = `Bearer ${idToken}`;
+
         const uploadRes = await fetch("/api/uploads/images", {
           method: "POST",
+          headers: uploadHeaders,
           body: formData,
         });
         const uploadData = (await uploadRes.json()) as {
@@ -369,8 +585,9 @@ export function StudioView() {
           errorTh?: string;
         };
         if (!uploadRes.ok || !uploadData.imageUrl) {
-          setStudioError(
-            uploadData.errorTh || "ไม่สามารถอัปโหลดภาพไปยัง fal.ai ได้"
+          setFallbackNotice(
+            uploadData.errorTh ||
+              "ยังไม่สามารถอัปโหลดภาพไปยังผู้ให้บริการ AI ได้ กรุณาตรวจสอบคีย์ BYOK ในหน้าตั้งค่า"
           );
           setSubmittingJob(false);
           setConfirmOpen(false);
@@ -379,13 +596,19 @@ export function StudioView() {
         uploadedImageUrl = uploadData.imageUrl;
       }
 
+      const genHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...byokHeaders,
+      };
+      if (idToken) genHeaders.Authorization = `Bearer ${idToken}`;
+
       const genRes = await fetch("/api/generations", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: genHeaders,
         body: JSON.stringify({
           modelKey: ACTIVE_VIDEO_MODEL_KEY,
           mode,
-          prompt: effectivePromptEn,
+          prompt: effectivePromptForRun,
           durationSeconds: duration,
           resolution,
           aspectRatio,
@@ -405,8 +628,9 @@ export function StudioView() {
       };
 
       if (!genRes.ok || !genData.requestId) {
-        setStudioError(
-          genData.errorTh || "ไม่สามารถส่งคำสั่งสร้างวิดีโอไปยัง fal.ai ได้"
+        setFallbackNotice(
+          genData.errorTh ||
+            "ระบบสร้างวิดีโอ AI ยังไม่พร้อมใช้งานสำหรับบัญชีนี้ คุณสามารถตั้งค่าคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้ต่อได้"
         );
         setSubmittingJob(false);
         setConfirmOpen(false);
@@ -423,10 +647,10 @@ export function StudioView() {
         endpointId: genData.endpointId,
         requestId: genData.requestId,
         mode,
-        promptTh: activeScene.promptTh,
-        promptEn: activeScene.promptEn ?? "",
-        enhancedPromptEn: effectivePromptEn,
-        negativePromptEn: activeScene.negativePromptEn,
+        promptTh: draftPrompt,
+        promptEn: activeScene.promptEn ?? draftPrompt,
+        enhancedPromptEn: effectivePromptForRun,
+        negativePromptEn,
         style: stylePreset,
         aspectRatio,
         durationSeconds: duration,
@@ -439,146 +663,77 @@ export function StudioView() {
       });
 
       setConfirmOpen(false);
-    } catch (err) {
-      const formatted = logAndFormatError(
-        "StudioView.confirmGenerate",
-        err,
-        "เกิดข้อผิดพลาดระหว่างส่งคำสั่งสร้างวิดีโอ กรุณาอย่าส่งซ้ำทันทีและตรวจสอบสถานะงานก่อน"
+      showToast("ส่งคำสั่งสร้างวิดีโอเข้าคิวแล้ว");
+    } catch {
+      setFallbackNotice(
+        "ไม่สามารถเชื่อมต่อบริการสร้างวิดีโอได้ในขณะนี้ คุณสามารถตั้งค่าคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้งานต่อได้"
       );
-      setStudioError(formatted.userMessageTh);
+      setConfirmOpen(false);
     } finally {
       setSubmittingJob(false);
     }
   };
 
   return (
-    <div className="space-y-5">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div className="flex items-start gap-3.5">
-          <div className="h-11 w-11 rounded-xl bg-blue-600/15 border border-blue-500/30 flex items-center justify-center shrink-0">
-            <Sparkles className="h-5 w-5 text-blue-400" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-bold tracking-tight text-white">
-                สร้างวิดีโอ
-              </h1>
-              <Badge variant={falConnected ? "success" : "warning"}>
-                fal.ai: {falConnected ? "เชื่อมต่อแล้ว" : "ยังไม่เชื่อมต่อ"}
-              </Badge>
-              <Badge
-                variant={
-                  providerStatus?.providers.gemini.configured
-                    ? "success"
-                    : "warning"
-                }
-              >
-                Gemini:{" "}
-                {providerStatus?.providers.gemini.configured
-                  ? "เชื่อมต่อแล้ว"
-                  : "ยังไม่เชื่อมต่อ"}
-              </Badge>
-            </div>
-            <p className="text-sm text-slate-400 mt-1">
-              สร้างวิดีโอจริงผ่าน fal.ai (MiniMax H3 Max Turbo) และปรับปรุงพรอมต์ด้วย Google Gemini API
-            </p>
+    <div className="space-y-4 pb-24 lg:pb-6 max-w-5xl mx-auto">
+      {/* Compact Header */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h1 className="text-lg sm:text-2xl font-bold tracking-tight text-white truncate">
+              AI สร้างคลิป
+            </h1>
+            {draftSavedLabel && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-950/30 px-2 py-0.5 text-[10px] font-medium text-emerald-300 shrink-0">
+                <Check className="h-3 w-3" />
+                บันทึกร่างในเครื่องแล้ว
+              </span>
+            )}
           </div>
         </div>
-        <Link href="/models">
-          <Button variant="outline" size="sm">
-            ศูนย์รวมโมเดล
-          </Button>
-        </Link>
+
+        {/* Compact Mode Switch */}
+        <div
+          role="tablist"
+          aria-label="โหมดการสร้างวิดีโอ"
+          className="inline-flex rounded-xl border border-slate-800 bg-slate-900/90 p-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "text-to-video"}
+            onClick={() => patchActiveScene({ mode: "text-to-video" })}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              mode === "text-to-video"
+                ? "bg-blue-600 text-white"
+                : "text-slate-400 hover:text-slate-100"
+            }`}
+          >
+            <Type className="h-3.5 w-3.5" />
+            ข้อความ
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "image-to-video"}
+            onClick={() => patchActiveScene({ mode: "image-to-video" })}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              mode === "image-to-video"
+                ? "bg-blue-600 text-white"
+                : "text-slate-400 hover:text-slate-100"
+            }`}
+          >
+            <ImagePlus className="h-3.5 w-3.5" />
+            ภาพนิ่ง
+          </button>
+        </div>
       </div>
 
-      {/* Project & Scene Management Bar */}
-      <ProjectSceneBar
-        projects={projects ?? []}
-        activeProject={activeProject}
-        scenes={scenes ?? []}
-        activeScene={activeScene}
-        onSelectProject={(id) => {
-          setSelectedProjectId(id);
-          setSelectedSceneId("");
-        }}
-        onCreateProject={async (name) => {
-          const project = await createProject({
-            name,
-            description: "",
-            aspectRatio: "16:9",
-          });
-          const scene = await createScene(project.id, { title: "ฉากที่ 1" });
-          setSelectedProjectId(project.id);
-          setSelectedSceneId(scene.id);
-        }}
-        onRenameProject={async (id, name) => {
-          await renameProject(id, name);
-        }}
-        onDeleteProject={async (id) => {
-          await deleteProjectCascade(id);
-          setSelectedProjectId("");
-          setSelectedSceneId("");
-        }}
-        onSelectScene={(id) => setSelectedSceneId(id)}
-        onCreateScene={async () => {
-          if (!activeProject) return;
-          const scene = await createScene(activeProject.id);
-          setSelectedSceneId(scene.id);
-        }}
-        onRenameScene={async (sceneId, title) => {
-          await updateScene(sceneId, { title });
-        }}
-        onDuplicateScene={async (sceneId) => {
-          const copy = await duplicateScene(sceneId);
-          if (copy) setSelectedSceneId(copy.id);
-        }}
-        onDeleteScene={async (sceneId) => {
-          await deleteScene(sceneId);
-          setSelectedSceneId("");
-        }}
-      />
-
-      {/* Mode Tabs */}
-      <div
-        role="tablist"
-        aria-label="โหมดการสร้างวิดีโอ"
-        className="inline-flex flex-wrap rounded-xl border border-slate-800 bg-slate-900/90 p-1 gap-1"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "text-to-video"}
-          onClick={() => patchActiveScene({ mode: "text-to-video" })}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-            mode === "text-to-video"
-              ? "bg-blue-600 text-white"
-              : "text-slate-400 hover:text-slate-100"
-          }`}
-        >
-          <Type className="h-4 w-4" />
-          ข้อความเป็นวิดีโอ (Text-to-Video)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === "image-to-video"}
-          onClick={() => patchActiveScene({ mode: "image-to-video" })}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-            mode === "image-to-video"
-              ? "bg-blue-600 text-white"
-              : "text-slate-400 hover:text-slate-100"
-          }`}
-        >
-          <ImagePlus className="h-4 w-4" />
-          ภาพเป็นวิดีโอ (Image-to-Video)
-        </button>
-      </div>
-
-      {/* Main Two-Column Studio Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Image Upload + Prompt Editor */}
-        <div className="lg:col-span-7 space-y-5">
+      {/* Main Responsive Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6">
+        {/* Left / Primary Mobile Column */}
+        <div className="lg:col-span-7 space-y-3.5">
+          {/* Image Upload (only in image-to-video mode) */}
           {mode === "image-to-video" && (
             <ImageUploadPanel
               asset={sceneImageAsset ?? null}
@@ -604,365 +759,552 @@ export function StudioView() {
             />
           )}
 
-          <PromptEditorPanel
-            projectId={activeProject?.id}
-            sceneId={activeScene?.id}
-            stylePreset={stylePreset}
-            promptTh={activeScene?.promptTh ?? ""}
-            promptEn={activeScene?.promptEn ?? ""}
-            enhancedPromptEn={activeScene?.enhancedPromptEn ?? ""}
-            negativePromptEn={activeScene?.negativePromptEn ?? ""}
-            structure={structure}
-            onChangePromptTh={(promptTh) => patchActiveScene({ promptTh })}
-            onChangePromptEn={(promptEn) => patchActiveScene({ promptEn })}
-            onChangeEnhancedPromptEn={(enhancedPromptEn) =>
-              patchActiveScene({ enhancedPromptEn })
-            }
-            onChangeNegativePromptEn={(negativePromptEn) =>
-              patchActiveScene({ negativePromptEn })
-            }
-            onChangeStructure={(next) => patchActiveScene({ structure: next })}
-            onClearAll={() =>
-              patchActiveScene({
-                promptTh: "",
-                promptEn: "",
-                enhancedPromptEn: "",
-                negativePromptEn: "",
-                structure: { ...EMPTY_PROMPT_STRUCTURE },
-              })
-            }
-          />
-        </div>
-
-        {/* Right Column: Real Video/Image Preview + Generation Settings */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* Real Preview Area */}
-          <Card>
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-base">พื้นที่แสดงตัวอย่าง</CardTitle>
-                <Badge variant="secondary">
-                  {aspectRatio} · {resolution} · {duration} วินาที
-                </Badge>
-              </div>
-              <CardDescription>
-                แสดงวิดีโอ MP4 จริงจาก fal.ai หรือภาพต้นฉบับของฉากนี้
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div className="aspect-video w-full rounded-xl border border-slate-800 bg-[#050811] overflow-hidden flex flex-col items-center justify-center p-3 text-center">
-                {latestGeneration?.status === "completed" &&
-                latestGeneration.videoUrl ? (
-                  <video
-                    controls
-                    playsInline
-                    src={latestGeneration.videoUrl}
-                    className="w-full h-full object-contain rounded-lg"
-                  />
-                ) : imagePreviewUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={imagePreviewUrl}
-                    alt={sceneImageAsset?.name ?? "ภาพตัวอย่างของฉาก"}
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <div className="space-y-2.5 max-w-xs">
-                    <div className="mx-auto h-12 w-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center">
-                      <Film className="h-6 w-6 text-slate-500" />
-                    </div>
-                    <p className="text-sm font-medium text-slate-200">
-                      ยังไม่มีวิดีโอหรือภาพตัวอย่าง
-                    </p>
-                    <p className="text-xs text-slate-500 leading-relaxed">
-                      เมื่อส่งคำสั่งสร้างวิดีโอไปยัง fal.ai เสร็จสมบูรณ์ วิดีโอ MP4 จริงจะแสดงที่นี่
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Active Job Status Tracker */}
-              {latestGeneration && (
-                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {latestGeneration.status === "completed" ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                      ) : latestGeneration.status === "failed" ? (
-                        <XCircle className="h-4 w-4 text-red-400" />
-                      ) : (
-                        <Loader2 className="h-4 w-4 text-blue-400 animate-spin" />
-                      )}
-                      <span className="font-medium text-slate-100">
-                        สถานะงานล่าสุด
-                      </span>
-                    </div>
-                    <Badge
-                      variant={
-                        STATUS_LABELS_TH[latestGeneration.status].variant
-                      }
-                    >
-                      {STATUS_LABELS_TH[latestGeneration.status].label}
-                    </Badge>
-                  </div>
-
-                  {latestGeneration.requestId && (
-                    <p className="text-[11px] font-mono text-slate-500 truncate">
-                      Request ID: {latestGeneration.requestId}
-                    </p>
-                  )}
-
-                  {latestGeneration.errorMessageTh && (
-                    <p className="text-xs text-red-400">
-                      {latestGeneration.errorMessageTh}
-                    </p>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {latestGeneration.requestId &&
-                      latestGeneration.status !== "completed" && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          disabled={pollingJob}
-                          onClick={() =>
-                            void checkExistingGenerationStatus(latestGeneration)
-                          }
-                        >
-                          <RefreshCw
-                            className={`h-3.5 w-3.5 ${
-                              pollingJob ? "animate-spin" : ""
-                            }`}
-                          />
-                          ตรวจสอบสถานะอีกครั้ง
-                        </Button>
-                      )}
-
-                    {latestGeneration.status === "completed" &&
-                      latestGeneration.videoUrl && (
-                        <a
-                          href={latestGeneration.videoUrl}
-                          download={`${activeScene?.title ?? "veo-flow-video"}.mp4`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <Button type="button" size="sm">
-                            <Download className="h-3.5 w-3.5" />
-                            ดาวน์โหลด MP4 ต้นฉบับ
-                          </Button>
-                        </a>
-                      )}
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Generation Settings */}
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base">ตั้งค่าการสร้างวิดีโอ</CardTitle>
-              <CardDescription>
-                MiniMax H3 Max Turbo (Prompt Expansion: Balanced · Safety Checker: เปิด)
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {/* Style Presets */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-300">
-                  สไตล์ภาพ
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {STYLE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() =>
-                        patchActiveScene({ stylePreset: preset.id })
-                      }
-                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                        stylePreset === preset.id
-                          ? "border-blue-500 bg-blue-600/20 text-blue-300"
-                          : "border-slate-700 bg-slate-950/60 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      {preset.labelTh}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Active Allowlisted Model */}
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="studio-model"
-                  className="text-xs font-medium text-slate-300"
-                >
-                  โมเดลสร้างวิดีโอที่เปิดใช้งาน
-                </label>
-                <select
-                  id="studio-model"
-                  value={ACTIVE_VIDEO_MODEL_KEY}
-                  onChange={() => {}}
-                  className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 px-3 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value={ACTIVE_VIDEO_MODEL_KEY}>
-                    {activeModel.displayName} ({activeModel.providerName})
-                  </option>
-                </select>
-              </div>
-
-              {/* Duration / Aspect Ratio / Resolution */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="studio-duration"
-                    className="text-xs font-medium text-slate-300"
-                  >
-                    ความยาว
-                  </label>
-                  <select
-                    id="studio-duration"
-                    value={duration}
-                    onChange={(e) =>
-                      patchActiveScene({
-                        durationSeconds: Number(
-                          e.target.value
-                        ) as DurationOption,
-                      })
-                    }
-                    className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 px-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {DURATION_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.labelTh}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="studio-ratio"
-                    className="text-xs font-medium text-slate-300"
-                  >
-                    อัตราส่วนภาพ
-                  </label>
-                  <select
-                    id="studio-ratio"
-                    value={aspectRatio}
-                    onChange={(e) =>
-                      patchActiveScene({
-                        aspectRatio: e.target.value as AspectRatio,
-                      })
-                    }
-                    className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 px-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {ASPECT_RATIO_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.value}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="studio-resolution"
-                    className="text-xs font-medium text-slate-300"
-                  >
-                    ความละเอียด
-                  </label>
-                  <select
-                    id="studio-resolution"
-                    value={resolution}
-                    onChange={(e) =>
-                      patchActiveScene({
-                        resolution: e.target.value as "480P" | "768P" | "1080P",
-                      })
-                    }
-                    className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 px-2.5 text-sm text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {RESOLUTION_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.labelTh}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Generate Audio Toggle */}
-              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3.5 py-2.5">
-                <div className="flex items-center gap-2.5">
-                  <Volume2 className="h-4 w-4 text-blue-400 shrink-0" />
-                  <div>
-                    <p className="text-xs font-medium text-slate-200">
-                      สร้างเสียงประกอบพร้อมวิดีโอ (Generate Audio)
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      MiniMax H3 Max Turbo รองรับการเปิด/ปิดเสียงประกอบ
-                    </p>
-                  </div>
-                </div>
+          {/* Single Primary Prompt Card */}
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-3.5 sm:p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg bg-slate-950/90 p-0.5 border border-slate-800">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={generateAudio}
-                  aria-label="เปิดหรือปิดการสร้างเสียงประกอบ"
-                  onClick={() =>
-                    patchActiveScene({ generateAudio: !generateAudio })
-                  }
-                  className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border transition-colors cursor-pointer ${
-                    generateAudio
-                      ? "bg-blue-600 border-blue-500"
-                      : "bg-slate-800 border-slate-700"
+                  onClick={() => setPromptTab("primary")}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    promptTab === "primary"
+                      ? "bg-slate-800 text-white"
+                      : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  <span
-                    className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-sm transform transition-transform ${
-                      generateAudio ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
+                  พรอมต์หลัก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPromptTab("enhanced")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                    promptTab === "enhanced"
+                      ? "bg-slate-800 text-cyan-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  พรอมต์ปรับแล้ว
+                  {enhancedPromptEn.trim() && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                  )}
                 </button>
               </div>
 
-              {/* Live Cost Estimate */}
-              <div className="rounded-lg border border-blue-500/25 bg-blue-950/15 p-3 flex items-start gap-2.5">
-                <AlertCircle className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-slate-300 space-y-0.5">
-                  <p className="font-semibold text-blue-200">
-                    ประมาณการค่าใช้จ่าย: ${estimatedCostUsd.toFixed(2)} USD (
-                    {resolution} · {duration} วินาที)
-                  </p>
+              <button
+                type="button"
+                disabled={enhancing || !draftPrompt.trim()}
+                onClick={() => void handleEnhancePrompt()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/30 hover:bg-cyan-900/40 px-2.5 py-1.5 text-xs font-medium text-cyan-200 disabled:opacity-45 transition-colors cursor-pointer"
+              >
+                {enhancing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wand2 className="h-3.5 w-3.5" />
+                )}
+                {enhancing ? "กำลังปรับ..." : "ปรับด้วย AI"}
+              </button>
+            </div>
+
+            {promptTab === "primary" ? (
+              <textarea
+                aria-label="พรอมต์สร้างวิดีโอ"
+                rows={4}
+                value={draftPrompt}
+                onChange={(e) => handlePrimaryPromptChange(e.target.value)}
+                placeholder="อธิบายฉากที่ต้องการสร้าง เช่น ชายหนุ่มเดินกลางสายฝนในกรุงเทพฯ ยามค่ำคืน แสงนีออนสะท้อนพื้นถนน กล้องเคลื่อนตามนุ่มนวล..."
+                className="w-full rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            ) : (
+              <textarea
+                aria-label="พรอมต์ภาษาอังกฤษที่ปรับปรุงแล้ว"
+                rows={4}
+                value={enhancedPromptEn}
+                onChange={(e) =>
+                  patchActiveScene({ enhancedPromptEn: e.target.value })
+                }
+                placeholder="ยังไม่มีพรอมต์ที่ปรับปรุงแล้ว — แตะ 'ปรับด้วย AI' หรือพิมพ์พรอมต์ภาษาอังกฤษเพิ่มเติมได้ที่นี่"
+                className="w-full rounded-xl border border-cyan-500/30 bg-slate-950/90 p-3 text-xs sm:text-sm font-mono text-cyan-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500"
+              />
+            )}
+          </div>
+
+          {/* Summary Chips / Cards Opening Bottom Sheets */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveSheet("camera")}
+              className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/75 hover:border-blue-500/40 px-3.5 py-3 text-left transition-colors cursor-pointer min-h-[52px]"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="h-8 w-8 rounded-lg bg-blue-600/15 border border-blue-500/25 flex items-center justify-center shrink-0">
+                  <Camera className="h-4 w-4 text-blue-400" />
+                </span>
+                <div className="min-w-0">
                   <p className="text-[11px] text-slate-400">
-                    {activeModel.pricingDisclaimerTh}
+                    มุมกล้อง &amp; การเคลื่อนไหว
+                  </p>
+                  <p className="text-xs font-semibold text-white truncate">
+                    {currentCameraOption.labelTh}
                   </p>
                 </div>
               </div>
+              <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+            </button>
 
-              {studioError && (
-                <p className="text-xs text-red-400" role="alert">
-                  {studioError}
+            <button
+              type="button"
+              onClick={() => setActiveSheet("model")}
+              className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/75 hover:border-blue-500/40 px-3.5 py-3 text-left transition-colors cursor-pointer min-h-[52px]"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="h-8 w-8 rounded-lg bg-cyan-600/15 border border-cyan-500/25 flex items-center justify-center shrink-0">
+                  <Video className="h-4 w-4 text-cyan-400" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-slate-400">โมเดล &amp; สัดส่วน</p>
+                  <p className="text-xs font-semibold text-white truncate">
+                    {aspectRatio} · {duration} วิ · {resolution}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet("advanced")}
+              className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-800/90 bg-slate-900/75 hover:border-blue-500/40 px-3.5 py-3 text-left transition-colors cursor-pointer min-h-[52px]"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="h-8 w-8 rounded-lg bg-purple-600/15 border border-purple-500/25 flex items-center justify-center shrink-0">
+                  <SlidersHorizontal className="h-4 w-4 text-purple-300" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-slate-400">ตัวเลือกเสริม</p>
+                  <p className="text-xs font-semibold text-white truncate">
+                    {currentStyleOption.labelTh}
+                    {negativePromptEn.trim() ? " · Negative" : ""}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />
+            </button>
+          </div>
+
+          {/* Friendly AI Fallback Card (never raw red server error banner) */}
+          {fallbackNotice && (
+            <div className="rounded-2xl border border-cyan-500/30 bg-slate-900/95 p-3.5 space-y-2.5">
+              <p className="text-xs text-slate-200 leading-relaxed">
+                {fallbackNotice}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href="/settings">
+                  <Button type="button" size="sm" variant="secondary">
+                    <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
+                    ตั้งค่าคีย์ BYOK
+                  </Button>
+                </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void handleCopyCurrentPrompt()}
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  คัดลอกพรอมต์ไปใช้ต่อ
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Desktop Primary CTA */}
+          <div className="hidden lg:block pt-1">
+            <Button
+              type="button"
+              disabled={submittingJob}
+              onClick={handleOpenConfirm}
+              className="w-full h-11 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-semibold shadow-lg shadow-blue-950/50"
+            >
+              <Sparkles className="h-4 w-4" />
+              {submittingJob ? "กำลังส่งคำสั่งสร้างวิดีโอ..." : "เริ่มสร้างวิดีโอ"}
+            </Button>
+          </div>
+        </div>
+
+        {/* Right Column: Compact Preview & Latest Result */}
+        <div className="lg:col-span-5 space-y-3.5">
+          <div className="rounded-2xl border border-slate-800/90 bg-slate-900/65 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-200">
+                ตัวอย่างวิดีโอ
+              </span>
+              <Badge variant="secondary" className="text-[10px]">
+                {aspectRatio} · {duration} วิ
+              </Badge>
+            </div>
+
+            {latestGeneration?.status === "completed" &&
+            latestGeneration.videoUrl ? (
+              <div className="aspect-video w-full rounded-xl border border-slate-800 bg-[#050811] overflow-hidden">
+                <video
+                  controls
+                  playsInline
+                  src={latestGeneration.videoUrl}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : imagePreviewUrl ? (
+              <div className="aspect-video w-full rounded-xl border border-slate-800 bg-[#050811] overflow-hidden">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imagePreviewUrl}
+                  alt={sceneImageAsset?.name ?? "ภาพตัวอย่างของฉาก"}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/50 px-4 py-5 flex items-center gap-3">
+                <div className="h-9 w-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
+                  <Film className="h-4.5 w-4.5 text-slate-500" />
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  ยังไม่มีวิดีโอตัวอย่าง — พิมพ์พรอมต์แล้วแตะ &ldquo;เริ่มสร้างวิดีโอ&rdquo; ด้านล่าง
                 </p>
-              )}
+              </div>
+            )}
 
-              <Button
-                type="button"
-                className="w-full"
-                disabled={submittingJob}
-                onClick={handleOpenConfirm}
-              >
-                <Sparkles className="h-4 w-4" />
-                {submittingJob
-                  ? "กำลังส่งคำสั่งสร้างวิดีโอ..."
-                  : "ตรวจสอบราคาและเริ่มสร้างวิดีโอ"}
-              </Button>
-            </CardContent>
-          </Card>
+            {/* Latest Job Status */}
+            {latestGeneration && (
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {latestGeneration.status === "completed" ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                    ) : latestGeneration.status === "failed" ? (
+                      <XCircle className="h-4 w-4 text-rose-400" />
+                    ) : (
+                      <Loader2 className="h-4 w-4 text-blue-400 animate-spin" />
+                    )}
+                    <span className="font-medium text-slate-200">
+                      สถานะงานล่าสุด
+                    </span>
+                  </div>
+                  <Badge
+                    variant={STATUS_LABELS_TH[latestGeneration.status].variant}
+                  >
+                    {STATUS_LABELS_TH[latestGeneration.status].label}
+                  </Badge>
+                </div>
+
+                {latestGeneration.errorMessageTh && (
+                  <p className="text-xs text-slate-300">
+                    {latestGeneration.errorMessageTh}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {latestGeneration.requestId &&
+                    latestGeneration.status !== "completed" && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={pollingJob}
+                        onClick={() =>
+                          void checkExistingGenerationStatus(latestGeneration)
+                        }
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${pollingJob ? "animate-spin" : ""}`}
+                        />
+                        อัปเดตสถานะ
+                      </Button>
+                    )}
+
+                  {latestGeneration.status === "completed" &&
+                    latestGeneration.videoUrl && (
+                      <a
+                        href={latestGeneration.videoUrl}
+                        download={`${activeScene?.title ?? "veo-flow-video"}.mp4`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Button type="button" size="sm">
+                          <Download className="h-3.5 w-3.5" />
+                          ดาวน์โหลด MP4
+                        </Button>
+                      </a>
+                    )}
+                </div>
+              </div>
+            )}
+
+            {/* Quick Hint if AI not yet connected */}
+            {!falConnected && !geminiConnected && !fallbackNotice && (
+              <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-400">
+                  ใส่คีย์ส่วนตัวเพื่อสร้างคลิปด้วยโควตาของคุณเอง
+                </span>
+                <Link
+                  href="/settings"
+                  className="text-cyan-400 hover:text-cyan-300 font-medium shrink-0"
+                >
+                  ตั้งค่า BYOK →
+                </Link>
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Mobile Sticky Footer CTA (Thumb-Zone + Safe-Area above bottom nav) */}
+      <div className="fixed bottom-[62px] inset-x-0 z-30 lg:hidden border-t border-slate-800/90 bg-[#070B14]/95 backdrop-blur-md px-4 pt-2.5 pb-[max(0.6rem,env(safe-area-inset-bottom))]">
+        <button
+          type="button"
+          disabled={submittingJob}
+          onClick={handleOpenConfirm}
+          className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 disabled:opacity-50 text-white text-sm font-semibold shadow-lg shadow-blue-950/50 flex items-center justify-center gap-2 transition-all cursor-pointer"
+        >
+          <Sparkles className="h-4 w-4" />
+          {submittingJob ? "กำลังส่งคำสั่งสร้างวิดีโอ..." : "เริ่มสร้างวิดีโอ"}
+        </button>
+      </div>
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed bottom-32 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs font-medium text-white shadow-xl flex items-center gap-1.5"
+        >
+          <Check className="h-3.5 w-3.5 text-emerald-400" />
+          {toastMessage}
+        </div>
+      )}
+
+      {/* Sheet 1: Camera & Motion */}
+      <BottomSheet
+        open={activeSheet === "camera"}
+        onClose={() => setActiveSheet(null)}
+        title="มุมกล้อง & การเคลื่อนไหว"
+        subtitle="เลือกรูปแบบการเคลื่อนไหวกล้องสำหรับฉากนี้"
+      >
+        <div className="grid grid-cols-2 gap-2">
+          {CAMERA_MOVEMENT_OPTIONS.map((opt) => {
+            const selected = cameraMovement === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectCameraMovement(opt.id)}
+                className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium text-left transition-colors cursor-pointer ${
+                  selected
+                    ? "border-blue-500 bg-blue-600/20 text-blue-100"
+                    : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
+                }`}
+              >
+                {opt.labelTh}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs">
+          <span className="text-slate-400">ต้องการปรับองศา แสง และสภาพแวดล้อมละเอียด?</span>
+          <Link
+            href="/motion"
+            onClick={() => setActiveSheet(null)}
+            className="text-blue-400 hover:text-blue-300 font-medium shrink-0"
+          >
+            เปิดหน้าควบคุมกล้อง →
+          </Link>
+        </div>
+      </BottomSheet>
+
+      {/* Sheet 2: Model, Aspect Ratio & Duration */}
+      <BottomSheet
+        open={activeSheet === "model"}
+        onClose={() => setActiveSheet(null)}
+        title="โมเดล & สัดส่วนวิดีโอ"
+        subtitle={`${activeModel.displayName} · ประมาณการ $${estimatedCostUsd.toFixed(2)} USD`}
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">โมเดล AI</label>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-200 flex items-center justify-between">
+              <span>{activeModel.displayName}</span>
+              <Badge variant="secondary">{activeModel.providerName}</Badge>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">
+              สัดส่วนภาพ
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {ASPECT_RATIO_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() =>
+                    patchActiveScene({ aspectRatio: opt.value as AspectRatio })
+                  }
+                  className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    aspectRatio === opt.value
+                      ? "border-blue-500 bg-blue-600/20 text-blue-100"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300"
+                  }`}
+                >
+                  {opt.value}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">ความยาว</label>
+            <div className="grid grid-cols-2 gap-2">
+              {DURATION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() =>
+                    patchActiveScene({
+                      durationSeconds: opt.value as DurationOption,
+                    })
+                  }
+                  className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    duration === opt.value
+                      ? "border-blue-500 bg-blue-600/20 text-blue-100"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300"
+                  }`}
+                >
+                  {opt.labelTh}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">
+              ความละเอียด
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {RESOLUTION_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() =>
+                    patchActiveScene({
+                      resolution: opt.value as "480P" | "768P" | "1080P",
+                    })
+                  }
+                  className={`min-h-[44px] rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    resolution === opt.value
+                      ? "border-blue-500 bg-blue-600/20 text-blue-100"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300"
+                  }`}
+                >
+                  {opt.value}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <Volume2 className="h-4 w-4 text-blue-400 shrink-0" />
+              <span className="text-xs font-medium text-slate-200">
+                สร้างเสียงประกอบพร้อมวิดีโอ
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={generateAudio}
+              onClick={() => patchActiveScene({ generateAudio: !generateAudio })}
+              className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border transition-colors cursor-pointer ${
+                generateAudio
+                  ? "bg-blue-600 border-blue-500"
+                  : "bg-slate-800 border-slate-700"
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-sm transform transition-transform ${
+                  generateAudio ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* Sheet 3: Advanced Options (Style, Negative Prompt, English Preview) */}
+      <BottomSheet
+        open={activeSheet === "advanced"}
+        onClose={() => setActiveSheet(null)}
+        title="ตัวเลือกเสริม"
+        subtitle="สไตล์ภาพ, สิ่งที่ไม่ต้องการ และตัวอย่างพรอมต์ภาษาอังกฤษ"
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-slate-300">สไตล์ภาพ</label>
+            <div className="flex flex-wrap gap-2">
+              {STYLE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => patchActiveScene({ stylePreset: preset.id })}
+                  className={`min-h-[38px] rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    stylePreset === preset.id
+                      ? "border-blue-500 bg-blue-600/20 text-blue-200"
+                      : "border-slate-800 bg-slate-950/60 text-slate-400 hover:text-slate-100"
+                  }`}
+                >
+                  {preset.labelTh}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="studio-negative-prompt"
+              className="text-xs font-medium text-slate-300"
+            >
+              สิ่งที่ไม่ต้องการ (Negative Prompt)
+            </label>
+            <input
+              id="studio-negative-prompt"
+              type="text"
+              value={negativePromptEn}
+              onChange={(e) =>
+                patchActiveScene({ negativePromptEn: e.target.value })
+              }
+              placeholder="เช่น blurry, distorted face, watermark, low quality"
+              className="w-full h-10 rounded-xl border border-slate-700 bg-slate-950/90 px-3 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-300">
+                ตัวอย่างพรอมต์ที่จะส่งให้ AI
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCurrentPrompt()}
+                className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300 cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                คัดลอก
+              </button>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs font-mono text-slate-300 leading-relaxed max-h-32 overflow-y-auto">
+              {effectivePromptForRun || "ยังไม่มีพรอมต์ — กรุณาพิมพ์ในช่องพรอมต์หลัก"}
+            </div>
+          </div>
+        </div>
+      </BottomSheet>
 
       {/* Mandatory Cost Confirmation Dialog */}
       <CostConfirmationDialog
