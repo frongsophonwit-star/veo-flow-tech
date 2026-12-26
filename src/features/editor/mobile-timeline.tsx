@@ -16,6 +16,7 @@ import {
   computeTimelineLayout,
   formatDurationShort,
   formatTimecode,
+  pixelToTime,
 } from "@/lib/video/media-helpers";
 import {
   getShotTransitionDuration,
@@ -107,11 +108,12 @@ export function MobileTimeline({
       const container = scrollRef.current;
       if (!container) return;
       const rect = container.getBoundingClientRect();
-      const xInContent = clientX - rect.left + container.scrollLeft;
-      const rawSec = Math.max(0, xInContent / pxPerSec);
-      const clamped = Math.min(
-        Math.max(totalDurationSec, 0),
-        Math.round(rawSec * 10) / 10
+      const clamped = pixelToTime(
+        clientX,
+        rect.left,
+        container.scrollLeft,
+        pxPerSec,
+        totalDurationSec
       );
       onSeekTime(clamped);
     },
@@ -437,13 +439,39 @@ export function MobileTimeline({
               })}
             </div>
 
-            {/* Vertical Blue Playhead Spanning All Tracks */}
+            {/* Vertical Blue Playhead Line (pointer-events-none) + Draggable Top Knob */}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-cyan-400 z-20 shadow-[0_0_8px_rgba(34,211,238,0.8)]"
               style={{ left: `${playheadLeftPx}px` }}
             >
-              <div className="w-2.5 h-2.5 -ml-[4px] rounded-b-sm bg-cyan-400" />
+              <div
+                role="slider"
+                aria-label="ลากหัวอ่านไทม์ไลน์"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(totalDurationSec)}
+                aria-valuenow={Math.round(currentTimeSec)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  scrubbingRef.current = true;
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  scrubFromClientX(e.clientX);
+                }}
+                onPointerMove={(e) => {
+                  if (!scrubbingRef.current) return;
+                  scrubFromClientX(e.clientX);
+                }}
+                onPointerUp={() => {
+                  scrubbingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  scrubbingRef.current = false;
+                }}
+                className="pointer-events-auto cursor-ew-resize touch-none w-5 h-5 -ml-[9px] flex items-start justify-center"
+              >
+                <div className="w-3 h-3 rounded-b-sm bg-cyan-400 shadow" />
+              </div>
             </div>
           </div>
         </div>

@@ -29,6 +29,7 @@ import {
   computeTimelineLayout,
   formatTimecode,
   getShotSpeed,
+  pixelToTime,
 } from "@/lib/video/media-helpers";
 import {
   getShotTransitionDuration,
@@ -242,10 +243,23 @@ export function TimelinePanel({
   }, [displayDurationSec, pxPerSec]);
 
   const seekFromClientX = React.useCallback(
-    (clientX: number, targetEl: HTMLElement) => {
+    (clientX: number, targetEl?: HTMLElement) => {
+      const scrollEl = lanesContainerRef.current;
+      if (scrollEl) {
+        const rect = scrollEl.getBoundingClientRect();
+        const sec = pixelToTime(
+          clientX,
+          rect.left,
+          scrollEl.scrollLeft,
+          pxPerSec,
+          totalDurationSec
+        );
+        onSeek(sec);
+        return;
+      }
+      if (!targetEl) return;
       const rect = targetEl.getBoundingClientRect();
-      const x = Math.max(0, clientX - rect.left);
-      const sec = Math.max(0, Math.min(totalDurationSec, x / pxPerSec));
+      const sec = pixelToTime(clientX, rect.left, 0, pxPerSec, totalDurationSec);
       onSeek(sec);
     },
     [pxPerSec, totalDurationSec, onSeek]
@@ -1090,12 +1104,29 @@ export function TimelinePanel({
               })}
             </div>
 
-            {/* Continuous Playhead Line + Top Triangle Handle */}
+            {/* Continuous Playhead Line (pointer-events-none) + Draggable Top Knob */}
             <div
               className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] bg-cyan-400 z-30 shadow-[0_0_6px_rgba(34,211,238,0.8)]"
               style={{ left: `${currentTimeSec * pxPerSec}px` }}
             >
-              <div className="w-0 h-0 -ml-[5px] border-l-[6px] border-r-[6px] border-t-[8px] border-l-transparent border-r-transparent border-t-cyan-400" />
+              <div
+                role="slider"
+                aria-label="ลากหัวอ่านไทม์ไลน์"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(totalDurationSec)}
+                aria-valuenow={Math.round(currentTimeSec)}
+                tabIndex={0}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  handleRulerPointerDown(e);
+                }}
+                onPointerMove={handleRulerPointerMove}
+                onPointerUp={handleRulerPointerUp}
+                onPointerCancel={handleRulerPointerUp}
+                className="pointer-events-auto cursor-ew-resize touch-none w-5 h-5 -ml-[9px] flex items-start justify-center"
+              >
+                <div className="w-0 h-0 border-l-[6px] border-r-[6px] border-t-[9px] border-l-transparent border-r-transparent border-t-cyan-400" />
+              </div>
             </div>
           </div>
         </div>

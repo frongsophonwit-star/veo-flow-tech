@@ -244,6 +244,122 @@ export function splitShotAtTimelineTime(
 }
 
 /**
+ * Converts a pointer clientX coordinate on a scrollable timeline ruler
+ * into an exact clamped timestamp in seconds.
+ */
+export function pixelToTime(
+  clientX: number,
+  rectLeft: number,
+  scrollLeft: number,
+  pxPerSecond: number,
+  totalDuration: number
+): number {
+  const safePx =
+    Number.isFinite(pxPerSecond) && pxPerSecond > 0 ? pxPerSecond : 1;
+  const safeDur =
+    Number.isFinite(totalDuration) && totalDuration > 0 ? totalDuration : 0;
+  const x = Math.max(0, clientX - rectLeft + Math.max(0, scrollLeft));
+  const raw = x / safePx;
+  return Math.max(0, Math.min(safeDur, Math.round(raw * 100) / 100));
+}
+
+export interface ResolvedSeekTarget {
+  clampedTimeSec: number;
+  clipId: string;
+  clipIndex: number;
+  timelineStartSec: number;
+  localVideoTimeSec: number;
+}
+
+/**
+ * Maps a global timeline timestamp across trimmed & speed-adjusted clips
+ * to the exact target clip and local `<video>` currentTime.
+ */
+export function resolveSeekTarget(
+  shots: EditorShot[],
+  targetTimeSec: number
+): ResolvedSeekTarget | null {
+  const { items, totalDurationSec } = computeTimelineLayout(shots);
+  if (items.length === 0) return null;
+
+  const clampedTimeSec = Math.max(
+    0,
+    Math.min(totalDurationSec, Number.isFinite(targetTimeSec) ? targetTimeSec : 0)
+  );
+  const hit =
+    items.find(
+      (it) =>
+        clampedTimeSec >= it.timelineStartSec &&
+        clampedTimeSec < it.timelineEndSec
+    ) ?? items[items.length - 1];
+
+  const speed = getShotSpeed(hit.shot);
+  const localTimelineOffset = Math.max(
+    0,
+    Math.min(hit.effectiveDurationSec, clampedTimeSec - hit.timelineStartSec)
+  );
+  const clampedTrim = clampShotTrim(hit.shot);
+  const localVideoTimeSec = Math.min(
+    clampedTrim.trimEndSec,
+    Math.max(
+      clampedTrim.trimStartSec,
+      Math.round((clampedTrim.trimStartSec + localTimelineOffset * speed) * 100) /
+        100
+    )
+  );
+
+  return {
+    clampedTimeSec,
+    clipId: hit.shot.id,
+    clipIndex: hit.index,
+    timelineStartSec: hit.timelineStartSec,
+    localVideoTimeSec,
+  };
+}
+
+/**
+ * Resolves Previous Clip (`|<`) skip target cleanly without getting stuck.
+ */
+export function getPrevClipBoundary(
+  shots: EditorShot[],
+  currentTimeSec: number
+): { timeSec: number; clipId: string } | null {
+  const { items } = computeTimelineLayout(shots);
+  if (items.length === 0) return null;
+  const active = getClipAtTime(shots, currentTimeSec) ?? items[0];
+  if (currentTimeSec - active.timelineStartSec > 0.6 || active.index === 0) {
+    return { timeSec: active.timelineStartSec, clipId: active.shot.id };
+  }
+  const prev = items[active.index - 1];
+  return { timeSec: prev.timelineStartSec, clipId: prev.shot.id };
+}
+
+/**
+ * Resolves Next Clip (`>|`) skip target cleanly across clip boundaries.
+ */
+export function getNextClipBoundary(
+  shots: EditorShot[],
+  currentTimeSec: number
+): { timeSec: number; clipId: string; reachedEnd: boolean } | null {
+  const { items, totalDurationSec } = computeTimelineLayout(shots);
+  if (items.length === 0) return null;
+  const active = getClipAtTime(shots, currentTimeSec) ?? items[0];
+  if (active.index + 1 < items.length) {
+    const next = items[active.index + 1];
+    return {
+      timeSec: next.timelineStartSec,
+      clipId: next.shot.id,
+      reachedEnd: false,
+    };
+  }
+  return {
+    timeSec: totalDurationSec,
+    clipId: active.shot.id,
+    reachedEnd: true,
+  };
+}
+
+/**
  * Releases mobile/desktop hardware video decoders immediately.
  */
 function releaseVideoElement(video: HTMLVideoElement): void {

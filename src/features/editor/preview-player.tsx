@@ -22,7 +22,10 @@ import type {
 import {
   computeTimelineLayout,
   formatTimecode,
+  getNextClipBoundary,
+  getPrevClipBoundary,
   getShotSpeed,
+  resolveSeekTarget,
 } from "@/lib/video/media-helpers";
 import {
   buildCssFilter,
@@ -135,15 +138,14 @@ export function PreviewPlayer({
   const currentShotIdRef = React.useRef<string | null>(null);
   const currentVoiceAssetIdRef = React.useRef<string | null>(null);
   const playheadRef = React.useRef<number>(currentTimeSec);
+  const lastPlaybackClockTimeRef = React.useRef<number>(currentTimeSec);
+  const isSeekingRef = React.useRef<boolean>(false);
+  const seekUnlockTimerRef = React.useRef<number | null>(null);
   const isPlayingRef = React.useRef<boolean>(isPlaying);
 
   // Always-fresh refs for Single Source of Truth audio mute enforcement (prevents stale closures)
   const audioMixerRef = React.useRef<EditorAudioMixerState>(audioMixer);
   audioMixerRef.current = audioMixer;
-
-  React.useEffect(() => {
-    playheadRef.current = currentTimeSec;
-  }, [currentTimeSec]);
 
   React.useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -372,6 +374,55 @@ export function PreviewPlayer({
     }
   }, [activeItem, mediaBlobMap, enforceVideoAudioElement]);
 
+  const lockSeekGuard = React.useCallback(() => {
+    isSeekingRef.current = true;
+    if (seekUnlockTimerRef.current !== null) {
+      window.clearTimeout(seekUnlockTimerRef.current);
+    }
+    seekUnlockTimerRef.current = window.setTimeout(() => {
+      isSeekingRef.current = false;
+      seekUnlockTimerRef.current = null;
+    }, 150);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (seekUnlockTimerRef.current !== null) {
+        window.clearTimeout(seekUnlockTimerRef.current);
+      }
+    };
+  }, []);
+
+  const applyVideoSeek = React.useCallback(
+    (videoEl: HTMLVideoElement, targetSourceTime: number) => {
+      const safeTime = Math.max(0, targetSourceTime);
+      const perform = () => {
+        try {
+          if (Math.abs(videoEl.currentTime - safeTime) > 0.03) {
+            videoEl.currentTime = safeTime;
+          }
+        } catch {
+          // Ignore seek errors on unready media
+        }
+      };
+
+      videoEl.onseeked = () => {
+        isSeekingRef.current = false;
+        if (seekUnlockTimerRef.current !== null) {
+          window.clearTimeout(seekUnlockTimerRef.current);
+          seekUnlockTimerRef.current = null;
+        }
+      };
+
+      if (videoEl.readyState >= 1) {
+        perform();
+      } else {
+        videoEl.addEventListener("loadedmetadata", perform, { once: true });
+      }
+    },
+    []
+  );
+
   // Sync voiceover audio element for active shot using stable Blob URL
   React.useEffect(() => {
     const voiceEl = voiceAudioRef.current;
@@ -557,6 +608,59 @@ export function PreviewPlayer({
     [audioAssetMap, enforceVideoAudioElement, onAudioLevelsChange, project.bgmTracks]
   );
 
+  // Unified Seek Function (single source of truth for ruler, progress bar, skip, and clip tap)
+  const seekToTime = React.useCallback(
+    (targetTimeSec: number) => {
+      const resolved = resolveSeekTarget(project.shots, targetTimeSec);
+      if (!resolved) return;
+
+      lockSeekGuard();
+      playheadRef.current = resolved.clampedTimeSec;
+      lastPlaybackClockTimeRef.current = resolved.clampedTimeSec;
+      onTimeChange(resolved.clampedTimeSec);
+      onSelectShot(resolved.clipId);
+
+      const videoEl = videoRef.current;
+      if (videoEl && currentShotIdRef.current === resolved.clipId) {
+        applyVideoSeek(videoEl, resolved.localVideoTimeSec);
+      }
+
+      syncAudioAtTime(resolved.clampedTimeSec, isPlayingRef.current);
+    },
+    [
+      project.shots,
+      lockSeekGuard,
+      onTimeChange,
+      onSelectShot,
+      applyVideoSeek,
+      syncAudioAtTime,
+    ]
+  );
+
+  // React immediately to EXTERNAL seeks (Desktop/Mobile Time Ruler, Clip Tap, Keyboard)
+  React.useEffect(() => {
+    const isExternalSeek =
+      Math.abs(currentTimeSec - lastPlaybackClockTimeRef.current) > 0.04;
+    playheadRef.current = currentTimeSec;
+    if (!isExternalSeek) return;
+
+    lastPlaybackClockTimeRef.current = currentTimeSec;
+    const resolved = resolveSeekTarget(project.shots, currentTimeSec);
+    lockSeekGuard();
+
+    const videoEl = videoRef.current;
+    if (videoEl && resolved && currentShotIdRef.current === resolved.clipId) {
+      applyVideoSeek(videoEl, resolved.localVideoTimeSec);
+    }
+    syncAudioAtTime(currentTimeSec, isPlayingRef.current);
+  }, [
+    currentTimeSec,
+    project.shots,
+    lockSeekGuard,
+    applyVideoSeek,
+    syncAudioAtTime,
+  ]);
+
   // Master playback RAF loop
   React.useEffect(() => {
     const videoEl = videoRef.current;
@@ -583,12 +687,19 @@ export function PreviewPlayer({
     let lastTimestamp = performance.now();
 
     const tick = (now: number) => {
+      if (isSeekingRef.current) {
+        lastTimestamp = now;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+
       const dt = Math.min(0.1, (now - lastTimestamp) / 1000) * previewSpeedMultiplier;
       lastTimestamp = now;
 
       const nextTime = playheadRef.current + dt;
       if (nextTime >= totalDurationSec) {
         playheadRef.current = totalDurationSec;
+        lastPlaybackClockTimeRef.current = totalDurationSec;
         onTimeChange(totalDurationSec);
         onPlayingChange(false);
         onAudioLevelsChange?.(0, 0);
@@ -596,6 +707,7 @@ export function PreviewPlayer({
       }
 
       playheadRef.current = nextTime;
+      lastPlaybackClockTimeRef.current = nextTime;
       onTimeChange(nextTime);
       syncAudioAtTime(nextTime, true);
       rafId = window.requestAnimationFrame(tick);
@@ -621,8 +733,7 @@ export function PreviewPlayer({
   const handleTogglePlay = () => {
     if (items.length === 0) return;
     if (!isPlaying && currentTimeSec >= totalDurationSec - 0.05) {
-      playheadRef.current = 0;
-      onTimeChange(0);
+      seekToTime(0);
     }
     // Always enforce mute state immediately before toggling play
     enforceVideoAudioElement();
@@ -631,35 +742,20 @@ export function PreviewPlayer({
 
   const handleJumpStart = () => {
     if (items.length === 0) return;
-    playheadRef.current = 0;
-    onTimeChange(0);
-    onSelectShot(items[0].shot.id);
-    syncAudioAtTime(0, isPlaying);
+    seekToTime(0);
   };
 
   const handlePrevShot = () => {
-    if (items.length === 0) return;
-    const currentIdx = activeItem?.index ?? 0;
-    const currentStart = activeItem?.timelineStartSec ?? 0;
-    if (currentTimeSec - currentStart > 0.6 || currentIdx === 0) {
-      onTimeChange(currentStart);
-      if (activeItem) onSelectShot(activeItem.shot.id);
-    } else {
-      const prev = items[currentIdx - 1];
-      onTimeChange(prev.timelineStartSec);
-      onSelectShot(prev.shot.id);
-    }
+    const prev = getPrevClipBoundary(project.shots, playheadRef.current);
+    if (!prev) return;
+    seekToTime(prev.timeSec);
   };
 
   const handleNextShot = () => {
-    if (items.length === 0) return;
-    const currentIdx = activeItem?.index ?? 0;
-    if (currentIdx + 1 < items.length) {
-      const next = items[currentIdx + 1];
-      onTimeChange(next.timelineStartSec);
-      onSelectShot(next.shot.id);
-    } else {
-      onTimeChange(totalDurationSec);
+    const next = getNextClipBoundary(project.shots, playheadRef.current);
+    if (!next) return;
+    seekToTime(next.timeSec);
+    if (next.reachedEnd) {
       onPlayingChange(false);
     }
   };
@@ -1100,13 +1196,8 @@ export function PreviewPlayer({
           step={0.05}
           value={Math.min(currentTimeSec, Math.max(0.1, totalDurationSec))}
           disabled={items.length === 0}
-          onChange={(e) => {
-            const next = parseFloat(e.target.value);
-            playheadRef.current = next;
-            onTimeChange(next);
-            syncAudioAtTime(next, isPlaying);
-          }}
-          className="w-full accent-blue-500 h-1.5 cursor-pointer block"
+          onChange={(e) => seekToTime(parseFloat(e.target.value))}
+          className="w-full accent-blue-500 h-2 cursor-pointer block touch-none"
         />
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-mono text-slate-300 tabular-nums">

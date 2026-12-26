@@ -16,8 +16,12 @@ import { EASY_WORKSPACE_PREFS } from "@/hooks/use-editor-workspace-prefs";
 import {
   clampShotTrim,
   getClipAtTime,
+  getNextClipBoundary,
+  getPrevClipBoundary,
   isQuotaExceededError,
+  pixelToTime,
   reorderShots,
+  resolveSeekTarget,
   splitShotAtTimelineTime,
 } from "@/lib/video/media-helpers";
 import type { EditorProject, EditorShot } from "@/types/studio";
@@ -427,5 +431,81 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
     expect(applied[1].transitionDurationSec).toBe(0.4);
     // Final clip has no outgoing seam
     expect(applied[2].transitionOut).toBe("none");
+  });
+
+  it("11. pixelToTime returns exact clamped timestamps across zoomed and scrolled timelines", () => {
+    // rectLeft=100, scrollLeft=200, clientX=250 -> x = (250 - 100) + 200 = 350px; at 50px/s -> 7.0s
+    expect(pixelToTime(250, 100, 200, 50, 20)).toBe(7);
+    // Clamps cleanly to 0 on negative offset
+    expect(pixelToTime(20, 100, 0, 50, 20)).toBe(0);
+    // Clamps cleanly to totalDuration when dragged past end
+    expect(pixelToTime(900, 100, 500, 40, 15)).toBe(15);
+  });
+
+  it("12. resolveSeekTarget maps global timestamps across trimmed & speed-adjusted clips accurately", () => {
+    // Clip #1: source 1.0s..7.0s (6s source) at 1.5x -> effective 4.0s (timeline 0..4.0s)
+    const clip1 = {
+      ...makeShot("c1", "ฉาก 1", 0),
+      durationSec: 10,
+      trimStartSec: 1,
+      trimEndSec: 7,
+      speed: 1.5,
+    };
+    // Clip #2: source 2.0s..8.0s (6s source) at 1.0x -> effective 6.0s (timeline 4.0..10.0s)
+    const clip2 = {
+      ...makeShot("c2", "ฉาก 2", 1),
+      durationSec: 10,
+      trimStartSec: 2,
+      trimEndSec: 8,
+      speed: 1,
+    };
+
+    // At 2.0s -> clip #1, local offset 2.0s * 1.5x = 3.0s -> videoTime = 1.0 + 3.0 = 4.0s
+    const r1 = resolveSeekTarget([clip1, clip2], 2.0);
+    expect(r1?.clipId).toBe("c1");
+    expect(r1?.localVideoTimeSec).toBe(4.0);
+
+    // At 6.5s -> clip #2, local offset 2.5s * 1.0x = 2.5s -> videoTime = 2.0 + 2.5 = 4.5s
+    const r2 = resolveSeekTarget([clip1, clip2], 6.5);
+    expect(r2?.clipId).toBe("c2");
+    expect(r2?.localVideoTimeSec).toBe(4.5);
+  });
+
+  it("13. Prev/Next skip boundary helpers jump cleanly between #1, #2, #3 without getting stuck", () => {
+    const s1 = { ...makeShot("s1", "ฉาก 1", 0), durationSec: 5, trimStartSec: 0, trimEndSec: 5 };
+    const s2 = { ...makeShot("s2", "ฉาก 2", 1), durationSec: 5, trimStartSec: 0, trimEndSec: 5 };
+    const s3 = { ...makeShot("s3", "ฉาก 3", 2), durationSec: 5, trimStartSec: 0, trimEndSec: 5 };
+    const clips = [s1, s2, s3];
+
+    // Next from #1 (0s) -> #2 (5s) -> #3 (10s) -> end (15s)
+    expect(getNextClipBoundary(clips, 0)).toEqual({
+      timeSec: 5,
+      clipId: "s2",
+      reachedEnd: false,
+    });
+    expect(getNextClipBoundary(clips, 5)).toEqual({
+      timeSec: 10,
+      clipId: "s3",
+      reachedEnd: false,
+    });
+    expect(getNextClipBoundary(clips, 10)).toEqual({
+      timeSec: 15,
+      clipId: "s3",
+      reachedEnd: true,
+    });
+
+    // Prev from middle of #3 (12s) -> start of #3 (10s); Prev at start of #3 (10s) -> start of #2 (5s) -> #1 (0s)
+    expect(getPrevClipBoundary(clips, 12)).toEqual({
+      timeSec: 10,
+      clipId: "s3",
+    });
+    expect(getPrevClipBoundary(clips, 10)).toEqual({
+      timeSec: 5,
+      clipId: "s2",
+    });
+    expect(getPrevClipBoundary(clips, 5)).toEqual({
+      timeSec: 0,
+      clipId: "s1",
+    });
   });
 });
