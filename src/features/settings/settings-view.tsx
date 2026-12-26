@@ -1,18 +1,23 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
   Check,
+  ChevronDown,
+  Cpu,
   Database,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Lock,
   Save,
   Settings as SettingsIcon,
   ShieldCheck,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import {
   clearAllLocalData,
@@ -24,6 +29,10 @@ import {
   getByokKeys,
   saveByokKeys,
 } from "@/lib/ai/byok-storage";
+import {
+  formatBytes,
+  useStorageEstimate,
+} from "@/hooks/use-storage-estimate";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { logAndFormatError } from "@/lib/errors/studio-error";
@@ -71,10 +80,26 @@ export function SettingsView() {
   const [showFalKey, setShowFalKey] = React.useState(false);
   const [byokSavedNotice, setByokSavedNotice] = React.useState<string | null>(null);
   const { entitlements } = useAuth();
+  const storage = useStorageEstimate();
+  const [providerStatus, setProviderStatus] = React.useState<{
+    falConfigured: boolean;
+    geminiConfigured: boolean;
+    loaded: boolean;
+  }>({ falConfigured: false, geminiConfigured: false, loaded: false });
 
+  const editorProjectCount =
+    useLiveQuery(
+      () => (typeof window === "undefined" ? 0 : db.editorProjects.count()),
+      []
+    ) ?? 0;
   const projectCount =
     useLiveQuery(
       () => (typeof window === "undefined" ? 0 : db.projects.count()),
+      []
+    ) ?? 0;
+  const assetCount =
+    useLiveQuery(
+      () => (typeof window === "undefined" ? 0 : db.media_assets.count()),
       []
     ) ?? 0;
   const promptCount =
@@ -95,6 +120,28 @@ export function SettingsView() {
   }, []);
 
   React.useEffect(() => {
+    let active = true;
+    fetch("/api/ai/status")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.providers) return;
+        setProviderStatus({
+          falConfigured: Boolean(data.providers.fal?.configured),
+          geminiConfigured: Boolean(data.providers.gemini?.configured),
+          loaded: true,
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setProviderStatus((prev) => ({ ...prev, loaded: true }));
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
     let mounted = true;
     getOrInitSettings()
       .then((s) => {
@@ -112,24 +159,7 @@ export function SettingsView() {
           "ไม่สามารถโหลดการตั้งค่าจากฐานข้อมูลในเครื่องได้"
         );
       });
-    const handleSaveByok = (e: React.FormEvent) => {
-    e.preventDefault();
-    saveByokKeys({ geminiKey: byokGeminiKey, falKey: byokFalKey });
-    setByokSavedNotice("บันทึกคีย์ AI ส่วนตัวไว้ในอุปกรณ์นี้เรียบร้อยแล้ว");
-    window.setTimeout(() => setByokSavedNotice(null), 2800);
-  };
-
-  const handleClearByok = () => {
-    clearByokKeys();
-    setByokGeminiKey("");
-    setByokFalKey("");
-    setByokSavedNotice("ล้างคีย์ส่วนตัวออกจากอุปกรณ์นี้แล้ว");
-    window.setTimeout(() => setByokSavedNotice(null), 2800);
-  };
-
-  const hasAnyByok = Boolean(byokGeminiKey.trim() || byokFalKey.trim());
-
-  return () => {
+    return () => {
       mounted = false;
     };
   }, []);
@@ -340,7 +370,7 @@ export function SettingsView() {
                   htmlFor="setting-storage"
                   className="text-xs font-medium text-slate-300"
                 >
-                  โฟลเดอร์จัดเก็บโปรเจกต์ (สำหรับระยะถัดไป)
+                  โฟลเดอร์จัดเก็บโปรเจกต์
                 </label>
                 <input
                   id="setting-storage"
@@ -495,86 +525,189 @@ export function SettingsView() {
         </CardContent>
       </Card>
 
-      {/* Local Data Management */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Database className="h-4 w-4 text-blue-400" />
-            จัดการข้อมูลในเครื่อง (IndexedDB)
-          </CardTitle>
-          <CardDescription>
-            โปรเจกต์: {projectCount} · พรอมต์: {promptCount} · ประวัติการสร้าง:{" "}
-            {generationCount}
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-3">
-          {confirmClear ? (
-            <>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={handleClearLocalData}
-              >
-                <Trash2 className="h-4 w-4" />
-                ยืนยันการล้างข้อมูลทั้งหมด
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setConfirmClear(false)}
-              >
-                ยกเลิก
-              </Button>
-            </>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setConfirmClear(true)}
-            >
-              <Trash2 className="h-4 w-4 text-red-400" />
-              ล้างข้อมูลโปรเจกต์และประวัติในเครื่อง
-            </Button>
-          )}
-          {clearedNotice && (
-            <span className="text-xs text-emerald-400">
-              ล้างข้อมูลในเครื่องเรียบร้อยแล้ว
-            </span>
-          )}
-        </CardContent>
-      </Card>
+      {/* Advanced / Developer Section (Collapsed by Default) */}
+      <details className="group rounded-xl border border-slate-800/90 bg-slate-900/50 overflow-hidden">
+        <summary className="flex items-center justify-between gap-3 px-5 py-4 cursor-pointer select-none list-none text-sm font-semibold text-slate-200 hover:bg-slate-800/40 transition-colors">
+          <span className="flex items-center gap-2.5">
+            <Wrench className="h-4 w-4 text-slate-400" />
+            ตั้งค่าขั้นสูง / สำหรับนักพัฒนา (Developer)
+          </span>
+          <ChevronDown className="h-4 w-4 text-slate-400 transition-transform duration-200 group-open:rotate-180 shrink-0" />
+        </summary>
 
-      {/* API Key Security Guide */}
-      <Card className="border-amber-500/25 bg-amber-950/10">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-amber-200 text-base">
-            <Lock className="h-4 w-4 text-amber-400" />
-            วิธีตั้งค่าคีย์ API อย่างปลอดภัย
-          </CardTitle>
-          <CardDescription className="text-slate-300">
-            ระบบจะไม่จัดเก็บคีย์ API ไว้ใน IndexedDB หรือ localStorage ของเบราว์เซอร์โดยเด็ดขาด
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 text-xs text-slate-300 leading-relaxed">
-          <ol className="list-decimal list-inside space-y-1.5">
-            <li>
-              คัดลอกไฟล์ <code className="font-mono text-blue-300">.env.example</code> เป็น{" "}
-              <code className="font-mono text-blue-300">.env.local</code> ในโฟลเดอร์หลักของโปรเจกต์
-            </li>
-            <li>
-              กำหนดค่า <code className="font-mono text-blue-300">FAL_KEY</code> และ{" "}
-              <code className="font-mono text-blue-300">GEMINI_API_KEY</code> เฉพาะฝั่งเซิร์ฟเวอร์
-            </li>
-            <li>
-              ห้ามส่งไฟล์ <code className="font-mono text-blue-300">.env.local</code> ขึ้น Git (ถูกตั้งค่าป้องกันไว้ใน{" "}
-              <code className="font-mono text-blue-300">.gitignore</code> แล้ว)
-            </li>
-          </ol>
-        </CardContent>
-      </Card>
+        <div className="px-5 pb-5 pt-2 space-y-5 border-t border-slate-800/80">
+          {/* API Connection Status & Model Hub */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                <Cpu className="h-4 w-4 text-blue-400" />
+                <span>สถานะการเชื่อมต่อ API และโมเดล</span>
+              </div>
+              <Link href="/models">
+                <Button variant="outline" size="sm">
+                  ศูนย์รวมโมเดล
+                </Button>
+              </Link>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
+                <span className="text-slate-300">ฐานข้อมูลในเครื่อง (IndexedDB)</span>
+                <Badge variant="success">พร้อมใช้งาน</Badge>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
+                <span className="text-slate-300">
+                  fal.ai (<code className="font-mono text-slate-400">FAL_KEY</code>)
+                </span>
+                <Badge variant={providerStatus.falConfigured ? "success" : "secondary"}>
+                  {!providerStatus.loaded
+                    ? "กำลังตรวจสอบ..."
+                    : providerStatus.falConfigured
+                      ? "เชื่อมต่อแล้ว"
+                      : "ยังไม่ตั้งค่า"}
+                </Badge>
+              </div>
+              <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2 text-xs">
+                <span className="text-slate-300">
+                  Google Gemini (<code className="font-mono text-slate-400">GEMINI_API_KEY</code>)
+                </span>
+                <Badge variant={providerStatus.geminiConfigured ? "success" : "secondary"}>
+                  {!providerStatus.loaded
+                    ? "กำลังตรวจสอบ..."
+                    : providerStatus.geminiConfigured
+                      ? "เชื่อมต่อแล้ว"
+                      : "ยังไม่ตั้งค่า"}
+                </Badge>
+              </div>
+            </div>
+          </div>
+
+          {/* Local Storage & IndexedDB Management */}
+          <div className="space-y-3 pt-4 border-t border-slate-800/70">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <HardDrive className="h-4 w-4 text-blue-400" />
+              <span>พื้นที่จัดเก็บและข้อมูลในเครื่อง (IndexedDB)</span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                <p className="text-slate-400">โปรเจกต์ตัดต่อ</p>
+                <p className="text-base font-bold text-white tabular-nums mt-0.5">
+                  {editorProjectCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                <p className="text-slate-400">โปรเจกต์สตูดิโอ</p>
+                <p className="text-base font-bold text-white tabular-nums mt-0.5">
+                  {projectCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                <p className="text-slate-400">ไฟล์สื่อในเครื่อง</p>
+                <p className="text-base font-bold text-white tabular-nums mt-0.5">
+                  {assetCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+                <p className="text-slate-400">พรอมต์ / สร้างคลิป</p>
+                <p className="text-base font-bold text-white tabular-nums mt-0.5">
+                  {promptCount} / {generationCount}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+              {storage.loading ? (
+                <p className="text-xs text-slate-400">กำลังตรวจสอบพื้นที่จัดเก็บ...</p>
+              ) : storage.supported ? (
+                <>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300">
+                      ใช้งานแล้ว {formatBytes(storage.usageBytes)}
+                    </span>
+                    <span className="text-slate-500">
+                      โควต้า {formatBytes(storage.quotaBytes)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-500 rounded-full transition-all"
+                      style={{
+                        width: `${Math.max(2, storage.percentUsed)}%`,
+                      }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  เบราว์เซอร์นี้ไม่รองรับการรายงานขนาดพื้นที่อัตโนมัติ (IndexedDB ยังทำงานได้ปกติ)
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {confirmClear ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={handleClearLocalData}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    ยืนยันการล้างข้อมูลทั้งหมด
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setConfirmClear(false)}
+                  >
+                    ยกเลิก
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConfirmClear(true)}
+                >
+                  <Database className="h-4 w-4 text-red-400" />
+                  ล้างข้อมูลโปรเจกต์และประวัติในเครื่อง
+                </Button>
+              )}
+              {clearedNotice && (
+                <span className="text-xs text-emerald-400">
+                  ล้างข้อมูลในเครื่องเรียบร้อยแล้ว
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* .env.local Server Key Guide */}
+          <div className="space-y-2 pt-4 border-t border-slate-800/70">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+              <Lock className="h-4 w-4 text-slate-400" />
+              <span>วิธีตั้งค่าคีย์ฝั่งเซิร์ฟเวอร์ (.env.local)</span>
+            </div>
+            <ol className="list-decimal list-inside space-y-1 text-xs text-slate-400 leading-relaxed">
+              <li>
+                คัดลอกไฟล์ <code className="font-mono text-blue-300">.env.example</code> เป็น{" "}
+                <code className="font-mono text-blue-300">.env.local</code> ในโฟลเดอร์หลักของโปรเจกต์
+              </li>
+              <li>
+                กำหนดค่า <code className="font-mono text-blue-300">FAL_KEY</code> และ{" "}
+                <code className="font-mono text-blue-300">GEMINI_API_KEY</code> เฉพาะฝั่งเซิร์ฟเวอร์
+              </li>
+              <li>
+                ห้ามส่งไฟล์ <code className="font-mono text-blue-300">.env.local</code> ขึ้น Git (ป้องกันไว้ใน{" "}
+                <code className="font-mono text-blue-300">.gitignore</code> แล้ว)
+              </li>
+            </ol>
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
