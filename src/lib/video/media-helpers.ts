@@ -76,8 +76,47 @@ export function reindexShots(shots: EditorShot[]): EditorShot[] {
 }
 
 /**
- * Extracts video duration and a first-frame thumbnail Data URL from a Blob or URL.
- * Always revokes any temporary Object URL created internally.
+ * Releases mobile/desktop hardware video decoders immediately.
+ */
+function releaseVideoElement(video: HTMLVideoElement): void {
+  try {
+    video.pause();
+  } catch {
+    // Ignore pause errors on detached elements
+  }
+  video.onerror = null;
+  video.onloadedmetadata = null;
+  video.onseeked = null;
+  video.removeAttribute("src");
+  try {
+    video.load();
+  } catch {
+    // Ignore reload errors
+  }
+}
+
+/**
+ * Checks whether an error is a browser/IndexedDB storage quota error.
+ */
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name: unknown }).name) : "";
+  const message =
+    "message" in err ? String((err as { message: unknown }).message) : "";
+  const code = "code" in err ? Number((err as { code: unknown }).code) : 0;
+  return (
+    name === "QuotaExceededError" ||
+    name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    code === 22 ||
+    code === 1014 ||
+    /quota/i.test(message)
+  );
+}
+
+/**
+ * Extracts video duration and a downscaled JPEG thumbnail (max 240px, quality 0.6)
+ * using preload="metadata" with a strict 5-second timeout fallback.
+ * Immediately releases hardware video decoders and revokes temporary Object URLs.
  */
 export async function probeVideoMetadata(
   source: Blob | string
@@ -96,28 +135,31 @@ export async function probeVideoMetadata(
       }
 
       let settled = false;
-      const finish = (result: { durationSec: number; thumbnailDataUrl?: string }) => {
+      const finish = (result: {
+        durationSec: number;
+        thumbnailDataUrl?: string;
+      }) => {
         if (settled) return;
         settled = true;
-        video.onerror = null;
-        video.onloadedmetadata = null;
-        video.onseeked = null;
-        video.removeAttribute("src");
-        video.load();
+        window.clearTimeout(timeoutId);
+        releaseVideoElement(video);
         resolve(result);
       };
 
+      // Strict 5-second fallback so mobile Chrome never hangs on loadedmetadata/seeked
       const timeoutId = window.setTimeout(() => {
-        finish({ durationSec: 5 });
-      }, 8000);
+        const fallbackDur =
+          Number.isFinite(video.duration) && video.duration > 0
+            ? Math.round(video.duration * 10) / 10
+            : 5;
+        finish({ durationSec: fallbackDur });
+      }, 5000);
 
       video.onerror = () => {
         window.clearTimeout(timeoutId);
         if (!settled) {
           settled = true;
-          video.onerror = null;
-          video.onloadedmetadata = null;
-          video.onseeked = null;
+          releaseVideoElement(video);
           reject(new Error("ไม่สามารถอ่านข้อมูลไฟล์วิดีโอนี้ได้"));
         }
       };
@@ -130,21 +172,25 @@ export async function probeVideoMetadata(
 
         const targetTime = Math.min(0.15, Math.max(0, durationSec / 4));
         const captureFrame = () => {
-          window.clearTimeout(timeoutId);
           try {
-            const width = 320;
+            const maxW = 240;
             const aspect =
               video.videoWidth && video.videoHeight
                 ? video.videoWidth / video.videoHeight
                 : 16 / 9;
-            const height = Math.max(90, Math.round(width / aspect));
+            const width = video.videoWidth
+              ? Math.min(maxW, video.videoWidth)
+              : maxW;
+            const height = Math.max(60, Math.round(width / aspect));
             const canvas = document.createElement("canvas");
             canvas.width = width;
             canvas.height = height;
             const ctx = canvas.getContext("2d");
             if (ctx) {
               ctx.drawImage(video, 0, 0, width, height);
-              const thumbnailDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+              const thumbnailDataUrl = canvas.toDataURL("image/jpeg", 0.6);
+              canvas.width = 0;
+              canvas.height = 0;
               finish({ durationSec, thumbnailDataUrl });
               return;
             }
@@ -168,6 +214,64 @@ export async function probeVideoMetadata(
     if (isBlob) {
       URL.revokeObjectURL(objectUrl);
     }
+  }
+}
+
+/**
+ * Downscales an image Blob onto a small offscreen canvas (max width 240px, JPEG 0.6)
+ * so storing thumbnails in IndexedDB never bloats memory or triggers QuotaExceededError.
+ */
+export async function createDownscaledImageThumbnail(
+  blob: Blob,
+  maxWidth = 240,
+  quality = 0.6
+): Promise<string | undefined> {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<string | undefined>((resolve) => {
+      const img = new Image();
+      let settled = false;
+      const done = (val: string | undefined) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeoutId);
+        img.onload = null;
+        img.onerror = null;
+        resolve(val);
+      };
+
+      const timeoutId = window.setTimeout(() => done(undefined), 5000);
+
+      img.onload = () => {
+        try {
+          const naturalW = img.naturalWidth || maxWidth;
+          const naturalH = img.naturalHeight || Math.round((maxWidth * 9) / 16);
+          const scale = Math.min(1, maxWidth / naturalW);
+          const w = Math.max(40, Math.round(naturalW * scale));
+          const h = Math.max(40, Math.round(naturalH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL("image/jpeg", quality);
+            canvas.width = 0;
+            canvas.height = 0;
+            done(dataUrl);
+            return;
+          }
+        } catch {
+          // Ignore canvas error
+        }
+        done(undefined);
+      };
+
+      img.onerror = () => done(undefined);
+      img.src = objectUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
   }
 }
 

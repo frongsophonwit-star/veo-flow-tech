@@ -38,7 +38,9 @@ import {
 import type { EditAssistPlan } from "@/lib/ai/editor-ai-schemas";
 import {
   computeTimelineLayout,
+  createDownscaledImageThumbnail,
   getShotSpeed,
+  isQuotaExceededError,
   probeVideoMetadata,
   reindexShots,
 } from "@/lib/video/media-helpers";
@@ -90,33 +92,85 @@ export function EditorView() {
   const { t } = useLanguage();
   const incomingAudioAssetId = searchParams.get("audioAssetId");
 
+  // Hydrate lightweight project list (strip heavy Blobs from non-active project entries)
   const editorProjects = useLiveQuery(
-    () =>
-      typeof window === "undefined"
-        ? []
-        : db.editorProjects.orderBy("updatedAt").reverse().toArray(),
+    async () => {
+      if (typeof window === "undefined") return [];
+      try {
+        const list = await db.editorProjects
+          .orderBy("updatedAt")
+          .reverse()
+          .toArray();
+        return list.map((p) => ({
+          ...p,
+          shots: (p.shots ?? []).map((s) => ({
+            ...s,
+            videoBlob: undefined,
+            imageBlob: undefined,
+          })),
+        }));
+      } catch (err) {
+        console.warn("[VEO_FLOW_TECH:EditorView.editorProjects]", err);
+        return [];
+      }
+    },
     []
   );
   const audioAssets = useLiveQuery(
-    () =>
-      typeof window === "undefined"
-        ? []
-        : db.audioAssets.orderBy("createdAt").reverse().toArray(),
+    async () => {
+      if (typeof window === "undefined") return [];
+      try {
+        return await db.audioAssets.orderBy("createdAt").reverse().toArray();
+      } catch {
+        return [];
+      }
+    },
     []
   );
   const mediaAssets = useLiveQuery(
-    () =>
-      typeof window === "undefined"
-        ? []
-        : db.media_assets
-            .where("category")
-            .equals("generated-video")
-            .toArray(),
+    async () => {
+      if (typeof window === "undefined") return [];
+      try {
+        return await db.media_assets
+          .where("category")
+          .equals("generated-video")
+          .toArray();
+      } catch {
+        return [];
+      }
+    },
     []
   );
 
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(
     null
+  );
+  const [hydrationTimedOut, setHydrationTimedOut] = React.useState(false);
+  const [hydrationError, setHydrationError] = React.useState<string | null>(
+    null
+  );
+  const [isResettingCache, setIsResettingCache] = React.useState(false);
+  const [importProgress, setImportProgress] = React.useState<{
+    current: number;
+    total: number;
+    fileName: string;
+  } | null>(null);
+  const cancelImportRef = React.useRef(false);
+
+  const resolvedProjectId = activeProjectId ?? editorProjects?.[0]?.id ?? null;
+
+  // Load ONLY the single active project with its Blobs on demand
+  const activeProjectRecord = useLiveQuery(
+    async () => {
+      if (typeof window === "undefined" || !resolvedProjectId) return null;
+      try {
+        return (await db.editorProjects.get(resolvedProjectId)) ?? null;
+      } catch (err) {
+        console.warn("[VEO_FLOW_TECH:EditorView.activeProject]", err);
+        return null;
+      }
+    },
+    [resolvedProjectId]
   );
   const [selectedShotId, setSelectedShotId] = React.useState<string | null>(
     null
@@ -255,28 +309,68 @@ export function EditorView() {
     []
   );
 
-  // Ensure at least one editor project exists on mount
+  // Ensure at least one editor project exists on mount (guaranteed to resolve)
   React.useEffect(() => {
     let active = true;
-    void ensureInitialEditorProject().then((proj) => {
-      if (active && proj) {
-        setActiveProjectId((prev) => prev ?? proj.id);
+    const init = async () => {
+      try {
+        const proj = await ensureInitialEditorProject();
+        if (active && proj) {
+          setActiveProjectId((prev) => prev ?? proj.id);
+          setHydrationError(null);
+        }
+      } catch (err) {
+        if (!active) return;
+        const msg = isQuotaExceededError(err)
+          ? "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบคลิปเก่าหรือนำเข้าทีละน้อย"
+          : "ไม่สามารถโหลดข้อมูลโปรเจกต์จากเครื่องได้ คุณสามารถรีเซ็ตแคชโปรเจกต์ที่ค้างได้ด้านล่าง";
+        setHydrationError(msg);
+        setErrorMessage(msg);
       }
-    });
+    };
+    void init();
     return () => {
       active = false;
     };
   }, []);
 
-  // Keep activeProjectId valid when project list changes
-  const activeProject: EditorProject | null = React.useMemo(() => {
-    if (!editorProjects || editorProjects.length === 0) return null;
-    if (activeProjectId) {
-      const found = editorProjects.find((p) => p.id === activeProjectId);
-      if (found) return found;
+  // Keep activeProject resolved from the single active record
+  const activeProject: EditorProject | null = activeProjectRecord ?? null;
+
+  // 8-second hydration recovery watchdog so /editor can NEVER hang indefinitely
+  React.useEffect(() => {
+    if (activeProject) {
+      setHydrationTimedOut(false);
+      return;
     }
-    return editorProjects[0];
-  }, [editorProjects, activeProjectId]);
+    const timer = window.setTimeout(() => {
+      setHydrationTimedOut(true);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [activeProject]);
+
+  const handleResetStuckProjectCache = async () => {
+    setIsResettingCache(true);
+    setHydrationError(null);
+    try {
+      await db.editorProjects.clear();
+      const fresh = await createEditorProject({
+        name: "โปรเจกต์ตัดต่อใหม่",
+        aspectRatio: "16:9",
+      });
+      setActiveProjectId(fresh.id);
+      setHydrationTimedOut(false);
+      setErrorMessage(null);
+    } catch (err) {
+      setHydrationError(
+        isQuotaExceededError(err)
+          ? "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบไฟล์ในเบราว์เซอร์แล้วลองใหม่"
+          : "ไม่สามารถรีเซ็ตแคชได้ กรุณารีเฟรชหน้าเว็บอีกครั้ง"
+      );
+    } finally {
+      setIsResettingCache(false);
+    }
+  };
 
   const sortedShots = React.useMemo(
     () =>
@@ -338,24 +432,41 @@ export function EditorView() {
     router.replace("/editor");
   };
 
-  // Persist helper with Undo history & subtle Auto-Save indicator
+  // Persist helper with Undo history, QuotaExceededError guard & Auto-Save indicator
   const patchProject = React.useCallback(
     async (
       patch: Partial<Omit<EditorProject, "id" | "createdAt">>,
       options?: { skipHistory?: boolean }
-    ) => {
-      if (!activeProject) return;
+    ): Promise<boolean> => {
+      if (!activeProject) return false;
       if (!options?.skipHistory) {
         undoHistory.recordBeforeChange(activeProject);
       }
       setSaveState("saving");
-      await updateEditorProject(activeProject.id, patch);
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
+      try {
+        await updateEditorProject(activeProject.id, patch);
+        return true;
+      } catch (err) {
+        const msg = isQuotaExceededError(err)
+          ? "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบคลิปเก่าหรือนำเข้าทีละน้อย"
+          : "ไม่สามารถบันทึกการเปลี่ยนแปลงลงเครื่องได้ กรุณาลองใหม่อีกครั้ง";
+        setErrorMessage(msg);
+        setToastMessage(msg);
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+        }
+        toastTimerRef.current = window.setTimeout(() => {
+          setToastMessage(null);
+        }, 3500);
+        return false;
+      } finally {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+        }
+        saveTimerRef.current = window.setTimeout(() => {
+          setSaveState("saved");
+        }, 450);
       }
-      saveTimerRef.current = window.setTimeout(() => {
-        setSaveState("saved");
-      }, 450);
     },
     [activeProject, undoHistory]
   );
@@ -547,26 +658,53 @@ export function EditorView() {
 
   const handleUploadVideos = async (files: FileList) => {
     if (!activeProject) return;
+    const fileArray = Array.from(files);
+    if (fileArray.length === 0) return;
+
+    cancelImportRef.current = false;
     setIsImporting(true);
     setErrorMessage(null);
 
     try {
       const nextShots = [...sortedShots];
+      let addedCount = 0;
       let failedCount = 0;
+      let quotaHit = false;
+      let cancelled = false;
 
-      for (const file of Array.from(files)) {
+      // Strict sequential queue (concurrency = 1) with main-thread yield between clips
+      for (let i = 0; i < fileArray.length; i += 1) {
+        if (cancelImportRef.current) {
+          cancelled = true;
+          break;
+        }
+
+        const file = fileArray[i];
+        setImportProgress({
+          current: i + 1,
+          total: fileArray.length,
+          fileName: file.name,
+        });
+
+        // Yield briefly to main thread so mobile Chrome UI stays responsive
+        await new Promise((r) => window.setTimeout(r, 30));
+
+        if (cancelImportRef.current) {
+          cancelled = true;
+          break;
+        }
+
         try {
           const isImage =
             file.type.startsWith("image/") ||
             /\.(png|jpe?g|webp)$/i.test(file.name);
 
           if (isImage) {
-            const dataUrl = await new Promise<string>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(String(reader.result || ""));
-              reader.onerror = () => reject(new Error("read error"));
-              reader.readAsDataURL(file);
-            });
+            const thumbDataUrl = await createDownscaledImageThumbnail(
+              file,
+              240,
+              0.6
+            );
             const cleanTitle =
               file.name.replace(/\.[^/.]+$/, "") ||
               `ภาพที่ ${nextShots.length + 1}`;
@@ -577,7 +715,7 @@ export function EditorView() {
               sourceType: "upload",
               mediaType: "image",
               imageBlob: file,
-              thumbnailDataUrl: dataUrl,
+              thumbnailDataUrl: thumbDataUrl,
               durationSec: 15,
               trimStartSec: 0,
               trimEndSec: 4,
@@ -597,39 +735,58 @@ export function EditorView() {
               frameFit: "contain",
             };
             nextShots.push(imageShot);
-            continue;
+          } else {
+            const meta = await probeVideoMetadata(file);
+            const cleanTitle =
+              file.name.replace(/\.[^/.]+$/, "") ||
+              `ช็อตที่ ${nextShots.length + 1}`;
+            const shot: EditorShot = {
+              id: createSafeId(),
+              order: nextShots.length,
+              title: cleanTitle,
+              sourceType: "upload",
+              mediaType: "video",
+              videoBlob: file,
+              thumbnailDataUrl: meta.thumbnailDataUrl,
+              durationSec: meta.durationSec,
+              trimStartSec: 0,
+              trimEndSec: meta.durationSec,
+              volume: 1,
+              muted: false,
+              voiceOffsetSec: 0,
+              voiceVolume: 1,
+              speed: 1,
+              filterPreset: "none",
+              brightness: 0,
+              contrast: 1,
+              saturation: 1,
+              transitionOut: "none",
+              transitionDurationSec: 0.5,
+              audioFadeInSec: 0,
+              audioFadeOutSec: 0,
+            };
+            nextShots.push(shot);
           }
 
-          const meta = await probeVideoMetadata(file);
-          const cleanTitle =
-            file.name.replace(/\.[^/.]+$/, "") || `ช็อตที่ ${nextShots.length + 1}`;
-          const shot: EditorShot = {
-            id: createSafeId(),
-            order: nextShots.length,
-            title: cleanTitle,
-            sourceType: "upload",
-            mediaType: "video",
-            videoBlob: file,
-            thumbnailDataUrl: meta.thumbnailDataUrl,
-            durationSec: meta.durationSec,
-            trimStartSec: 0,
-            trimEndSec: meta.durationSec,
-            volume: 1,
-            muted: false,
-            voiceOffsetSec: 0,
-            voiceVolume: 1,
-            speed: 1,
-            filterPreset: "none",
-            brightness: 0,
-            contrast: 1,
-            saturation: 1,
-            transitionOut: "none",
-            transitionDurationSec: 0.5,
-            audioFadeInSec: 0,
-            audioFadeOutSec: 0,
-          };
-          nextShots.push(shot);
-        } catch {
+          // Persist incrementally so already-imported clips survive quota errors or cancel
+          const saved = await patchProject(
+            { shots: reindexShots(nextShots) },
+            { skipHistory: addedCount > 0 }
+          );
+          if (!saved) {
+            nextShots.pop();
+            quotaHit = true;
+            break;
+          }
+          addedCount += 1;
+        } catch (err) {
+          if (isQuotaExceededError(err)) {
+            quotaHit = true;
+            setErrorMessage(
+              "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบคลิปเก่าหรือนำเข้าทีละน้อย"
+            );
+            break;
+          }
           failedCount += 1;
           console.warn(
             "[VEO_FLOW_TECH:EditorView.uploadVideos] Skipped unreadable media file:",
@@ -638,9 +795,8 @@ export function EditorView() {
         }
       }
 
-      if (nextShots.length > sortedShots.length) {
+      if (addedCount > 0) {
         const reindexed = reindexShots(nextShots);
-        await patchProject({ shots: reindexed });
         const lastAdded = reindexed[reindexed.length - 1];
         if (lastAdded) {
           setSelectedShotId(lastAdded.id);
@@ -651,18 +807,24 @@ export function EditorView() {
             targetTimeSec: match?.timelineStartSec ?? currentTimeSec,
             targetLane: "v1",
             highlightItemId: lastAdded.id,
-            toastMessageTh: "เพิ่มคลิปลงไทม์ไลน์แล้ว",
+            toastMessageTh: cancelled
+              ? `นำเข้าแล้ว ${addedCount} คลิป (ยกเลิกส่วนที่เหลือ)`
+              : `เพิ่มคลิปลงไทม์ไลน์แล้ว (${addedCount} คลิป)`,
           });
         }
+      } else if (cancelled) {
+        setToastMessage("ยกเลิกการนำเข้าคลิปแล้ว");
       }
 
-      if (failedCount > 0) {
+      if (failedCount > 0 && !quotaHit) {
         setErrorMessage(
           `ไม่สามารถอ่านไฟล์วิดีโอได้ ${failedCount} ไฟล์ กรุณาใช้ไฟล์ .mp4 หรือ .webm ที่รองรับบนเบราว์เซอร์`
         );
       }
     } finally {
       setIsImporting(false);
+      setImportProgress(null);
+      cancelImportRef.current = false;
     }
   };
 
@@ -1196,8 +1358,47 @@ export function EditorView() {
 
   if (!activeProject) {
     return (
-      <div className="py-16 text-center text-sm text-slate-400">
-        กำลังโหลดห้องตัดต่อวิดีโอ...
+      <div className="min-h-[60vh] flex flex-col items-center justify-center px-6 py-16 text-center space-y-4">
+        <div className="space-y-1.5 max-w-sm">
+          <p className="text-sm font-medium text-slate-200">
+            {hydrationError
+              ? hydrationError
+              : hydrationTimedOut
+                ? "การโหลดโปรเจกต์ใช้เวลานานกว่าปกติ (อาจเกิดจากไฟล์ค้างในแคชเครื่อง)"
+                : "กำลังโหลดห้องตัดต่อวิดีโอ..."}
+          </p>
+          {!hydrationTimedOut && !hydrationError && (
+            <p className="text-xs text-slate-500">
+              กำลังเตรียมไทม์ไลน์และข้อมูลโปรเจกต์ในเครื่อง
+            </p>
+          )}
+        </div>
+
+        {(hydrationTimedOut || hydrationError) && (
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={isResettingCache}
+              onClick={() => void handleResetStuckProjectCache()}
+              className="min-h-[44px] px-4"
+            >
+              {isResettingCache
+                ? "กำลังรีเซ็ตแคช..."
+                : "รีเซ็ตแคชโปรเจกต์ที่ค้าง"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => window.location.reload()}
+              className="min-h-[44px] px-4"
+            >
+              รีเฟรชหน้าเว็บ
+            </Button>
+          </div>
+        )}
       </div>
     );
   }
@@ -1823,6 +2024,33 @@ export function EditorView() {
           </div>
         )}
       </div>
+
+      {/* Sequential Batch Import Progress Banner (Mobile & Desktop) */}
+      {importProgress && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-cyan-500/40 bg-[#0C1222]/95 backdrop-blur-md px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
+        >
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-semibold text-cyan-200">
+              กำลังนำเข้าคลิป {importProgress.current} / {importProgress.total}...
+            </p>
+            <p className="text-[11px] text-slate-400 truncate">
+              {importProgress.fileName}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              cancelImportRef.current = true;
+            }}
+            className="min-h-[36px] px-3 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/50 text-xs font-medium text-rose-200 shrink-0 cursor-pointer"
+          >
+            ยกเลิก
+          </button>
+        </div>
+      )}
 
       {/* Shared Modals */}
       <LibraryPickerModal

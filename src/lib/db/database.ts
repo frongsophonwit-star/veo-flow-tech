@@ -96,6 +96,18 @@ export class VeoFlowDatabase extends Dexie {
 
 export const db = new VeoFlowDatabase();
 
+// Release stale IndexedDB connections cleanly so old tabs never block new tabs on mobile Chrome
+if (typeof window !== "undefined") {
+  db.on("versionchange", () => {
+    db.close();
+  });
+  db.on("blocked", () => {
+    console.warn(
+      "[VEO_FLOW_TECH:Dexie] IndexedDB open/upgrade is blocked by another tab."
+    );
+  });
+}
+
 export const DEFAULT_SETTINGS: AppSettingsRecord = {
   id: "default",
   language: STUDIO_DEFAULTS.language,

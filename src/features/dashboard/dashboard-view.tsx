@@ -5,19 +5,42 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
+  AlertTriangle,
   ChevronRight,
   Clock,
   Film,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import {
   createEditorProject,
   db,
   updateEditorProject,
 } from "@/lib/db/database";
-import { logAndFormatError } from "@/lib/errors/studio-error";
+import { isQuotaExceededError } from "@/lib/video/media-helpers";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+
+const DB_CREATE_TIMEOUT_MS = 4000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error("INDEXEDDB_TIMEOUT"));
+    }, ms);
+    promise.then(
+      (val) => {
+        window.clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function formatShortDate(timestamp: number): string {
   try {
@@ -35,41 +58,89 @@ function formatShortDate(timestamp: number): string {
 export function DashboardView() {
   const router = useRouter();
   const [creating, setCreating] = React.useState(false);
-  const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
+  const [showRecoveryAction, setShowRecoveryAction] = React.useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = React.useState(false);
+  const [resettingCache, setResettingCache] = React.useState(false);
 
+  const showToast = React.useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Load lightweight project metadata only (strip video/image Blobs to keep Home fast)
   const recentEditorProjects = useLiveQuery(
-    () =>
-      typeof window === "undefined"
-        ? []
-        : db.editorProjects.orderBy("updatedAt").reverse().limit(6).toArray(),
+    async () => {
+      if (typeof window === "undefined") return [];
+      try {
+        const list = await db.editorProjects
+          .orderBy("updatedAt")
+          .reverse()
+          .limit(6)
+          .toArray();
+        return list.map((p) => ({
+          id: p.id,
+          name: p.name,
+          aspectRatio: p.aspectRatio,
+          updatedAt: p.updatedAt,
+          shotCount: p.shots?.length ?? 0,
+        }));
+      } catch {
+        return [];
+      }
+    },
     []
   );
 
   const handleCreateEditorProject = async () => {
     if (creating) return;
     setCreating(true);
-    setErrorMessage(null);
+    setShowRecoveryAction(false);
+
     try {
-      await createEditorProject({ aspectRatio: "16:9" });
+      await withTimeout(
+        createEditorProject({ aspectRatio: "16:9" }),
+        DB_CREATE_TIMEOUT_MS
+      );
       router.push("/editor");
     } catch (err) {
-      const formatted = logAndFormatError(
-        "Dashboard.createEditorProject",
-        err,
-        "ไม่สามารถสร้างโปรเจกต์ตัดต่อใหม่ได้ กรุณาลองใหม่อีกครั้ง"
-      );
-      setErrorMessage(formatted.userMessageTh);
+      const isQuota = isQuotaExceededError(err);
+      const fallbackMsg = isQuota
+        ? "พื้นที่เก็บข้อมูลในเครื่องเต็ม กำลังเปิดห้องตัดต่อแบบฉุกเฉิน..."
+        : "ฐานข้อมูลในเครื่องตอบสนองช้า กำลังเปิดห้องตัดต่อแบบฉุกเฉิน...";
+      showToast(fallbackMsg);
+      setShowRecoveryAction(true);
+      // Navigate to /editor anyway so the user is never blocked
+      router.push("/editor");
+    } finally {
       setCreating(false);
     }
   };
 
   const handleOpenEditorProject = async (projectId: string) => {
     try {
-      await updateEditorProject(projectId, {});
+      await withTimeout(updateEditorProject(projectId, {}), 2000);
     } catch {
-      // Navigate to editor even if timestamp touch fails
+      // Navigate to editor even if timestamp touch times out or fails
     }
     router.push("/editor");
+  };
+
+  const handleClearStuckCache = async () => {
+    setResettingCache(true);
+    try {
+      await withTimeout(db.editorProjects.clear(), 4000);
+      setConfirmResetOpen(false);
+      setShowRecoveryAction(false);
+      showToast("ล้างข้อมูลค้างในเครื่องเรียบร้อยแล้ว");
+    } catch {
+      setConfirmResetOpen(false);
+      showToast("ไม่สามารถล้างข้อมูลได้ กรุณาปิดแท็บอื่นแล้วลองใหม่");
+    } finally {
+      setResettingCache(false);
+    }
   };
 
   return (
@@ -108,8 +179,23 @@ export function DashboardView() {
           </Link>
         </div>
 
-        {errorMessage && (
-          <p className="text-xs text-red-400">{errorMessage}</p>
+        {showRecoveryAction && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-amber-200 flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              พบข้อมูลค้างในฐานข้อมูลเครื่อง
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmResetOpen(true)}
+              className="h-8 text-xs border-rose-500/40 text-rose-200 hover:bg-rose-950/40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              ล้างข้อมูลค้างในเครื่อง
+            </Button>
+          </div>
         )}
       </section>
 
@@ -142,7 +228,6 @@ export function DashboardView() {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
             {recentEditorProjects.map((project) => {
-              const shotCount = project.shots?.length ?? 0;
               return (
                 <button
                   key={project.id}
@@ -166,7 +251,7 @@ export function DashboardView() {
                       </Badge>
                     </div>
                     <div className="flex items-center gap-2.5 text-[11px] text-slate-400 mt-1">
-                      <span>{shotCount} ช็อต</span>
+                      <span>{project.shotCount} ช็อต</span>
                       <span className="inline-flex items-center gap-1 text-slate-500 truncate">
                         <Clock className="h-3 w-3 shrink-0" />
                         {formatShortDate(project.updatedAt)}
@@ -180,6 +265,28 @@ export function DashboardView() {
           </div>
         )}
       </section>
+
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-cyan-500/40 bg-[#0C1222]/95 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-cyan-100 shadow-2xl text-center"
+        >
+          {toastMessage}
+        </div>
+      )}
+
+      {/* 2-Step Confirmation Modal: Clear Stuck Local Cache */}
+      <ConfirmDialog
+        open={confirmResetOpen}
+        title="ยืนยันล้างข้อมูลโปรเจกต์ที่ค้าง?"
+        description="คำสั่งนี้จะล้างรายการโปรเจกต์ตัดต่อที่ค้างอยู่ใน IndexedDB บนอุปกรณ์นี้ เพื่อให้สามารถสร้างโปรเจกต์ใหม่ได้ตามปกติ"
+        confirmLabel="ยืนยันล้างข้อมูลค้าง"
+        loading={resettingCache}
+        onConfirm={() => void handleClearStuckCache()}
+        onCancel={() => setConfirmResetOpen(false)}
+      />
     </div>
   );
 }
