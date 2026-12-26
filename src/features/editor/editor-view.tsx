@@ -285,7 +285,19 @@ export function EditorView() {
   const [activeSeamIndex, setActiveSeamIndex] = React.useState<number | null>(
     null
   );
+  const [isDesktopViewport, setIsDesktopViewport] = React.useState<
+    boolean | null
+  >(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+
+  // Mount strictly ONE PreviewPlayer (Mobile OR Desktop) so audio NEVER double-plays/echoes
+  React.useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const update = () => setIsDesktopViewport(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
   const [dismissedIncomingAudioId, setDismissedIncomingAudioId] =
     React.useState<string | null>(null);
 
@@ -1603,8 +1615,9 @@ export function EditorView() {
       )}
 
       {/* ================================================================= */}
-      {/* Mobile-First CapCut-Style NLE Layout (< lg)                       */}
+      {/* Mobile-First CapCut-Style NLE Layout (< lg) — mounted ONLY on mobile */}
       {/* ================================================================= */}
+      {isDesktopViewport === false && (
       <MobileEditorShell
         project={activeProject}
         allProjects={editorProjects ?? []}
@@ -1669,10 +1682,12 @@ export function EditorView() {
         onUpdateBgmTrack={handleUpdateBgmTrack}
         onDeleteBgmTrack={handleDeleteBgmTrack}
       />
+      )}
 
       {/* ================================================================= */}
       {/* Full-Viewport Premiere Pro-Style Desktop Workspace (lg: and up)   */}
       {/* ================================================================= */}
+      {isDesktopViewport !== false && (
       <div className="hidden lg:flex lg:flex-col h-screen w-screen overflow-hidden bg-[#0f1115] text-slate-100">
         {/* Hidden quick upload input for Easy Mode & empty preview button */}
         <input
@@ -2163,6 +2178,7 @@ export function EditorView() {
           </div>
         )}
       </div>
+      )}
 
       {/* Sequential Batch Import Progress Banner (Mobile & Desktop) */}
       {importProgress && (

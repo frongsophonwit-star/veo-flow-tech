@@ -22,6 +22,11 @@ import {
   isTrackSilencedByMixer,
   type EditorAudioMixerState,
 } from "@/lib/audio/mixer-state";
+import {
+  buildFinalAudioMixArgs,
+  buildSilentClipInputArgs,
+  type AudioOverlayMixSpec,
+} from "./ffmpeg-audio-builder";
 
 export interface RenderProjectOptions {
   resolution: ExportResolution;
@@ -311,10 +316,15 @@ class LocalVideoRenderEngine {
       resolution,
       fps,
       watermarkText = null,
-      audioMixer = DEFAULT_AUDIO_MIXER_STATE,
+      audioMixer: rawAudioMixer = DEFAULT_AUDIO_MIXER_STATE,
       onProgress,
       signal,
     } = options;
+    // Preview Master Mute is for monitoring ONLY — never silently mute exported MP4s!
+    const audioMixer: EditorAudioMixerState = {
+      ...rawAudioMixer,
+      isMasterMuted: false,
+    };
 
     const { items: timelineItems, totalDurationSec } = computeTimelineLayout(
       project.shots
@@ -558,31 +568,13 @@ class LocalVideoRenderEngine {
         // Fallback when shot is muted, is an image shot, OR source video has no audio stream -> synthesize silent stereo track via anullsrc
         if (exitCode !== 0) {
           assertNotAborted(signal);
-          const silentArgs: string[] = isImageShot
-            ? [
-                "-loop",
-                "1",
-                "-t",
-                outDur.toFixed(3),
-                "-i",
-                inFile,
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=channel_layout=stereo:sample_rate=44100",
-              ]
-            : [
-                "-ss",
-                trimStart,
-                "-t",
-                sourceTrimDur,
-                "-i",
-                inFile,
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=channel_layout=stereo:sample_rate=44100",
-              ];
+          const silentArgs = buildSilentClipInputArgs({
+            inFile,
+            isImageShot,
+            trimStartSec: Math.max(0, shot.trimStartSec),
+            sourceTrimDurSec: Math.max(0.1, sourceDur),
+            outDurSec: outDur,
+          });
 
           const silentVGraph = buildVideoFilterGraph(overlayPngFile ? 2 : null);
           if (overlayPngFile) {
@@ -623,7 +615,7 @@ class LocalVideoRenderEngine {
             "-ac",
             "2",
             "-b:a",
-            "128k",
+            "192k",
             "-t",
             outDur.toFixed(3),
             segFile
@@ -781,18 +773,7 @@ class LocalVideoRenderEngine {
       }
 
       // Step 3: Collect voiceovers + BGM/SFX tracks to mix
-      interface AudioOverlaySpec {
-        fileName: string;
-        trackKind: "voice" | "bgm" | "sfx";
-        delayMs: number;
-        trimStartSec: number;
-        trimEndSec?: number;
-        volume: number;
-        loop?: boolean;
-        loopTargetDurationSec?: number;
-      }
-
-      const overlays: AudioOverlaySpec[] = [];
+      const overlays: AudioOverlayMixSpec[] = [];
       const voiceDuckIntervals: VoiceDuckingInterval[] = [];
 
       const voiceSilenced = isTrackSilencedByMixer("a1Voice", audioMixer);
@@ -868,148 +849,43 @@ class LocalVideoRenderEngine {
       }
 
       const hasWatermark = Boolean(watermarkText && watermarkText.trim().length > 0);
-      let finalFile = concatVideoFile;
+      // Always run the final mux pass so AAC 44.1kHz stereo + faststart is guaranteed on every exported MP4
+      assertNotAborted(signal);
+      onProgress?.(
+        80,
+        overlays.length > 0
+          ? `กำลังผสมเสียงพากย์และเพลงประกอบ (${overlays.length} แทร็ก)...`
+          : "กำลังประกอบไฟล์ MP4 และปรับเสียงมาตรฐาน..."
+      );
 
-      if (overlays.length > 0 || hasWatermark) {
-        assertNotAborted(signal);
-        onProgress?.(
-          80,
-          overlays.length > 0
-            ? `กำลังผสมเสียงพากย์และเพลงประกอบ (${overlays.length} แทร็ก)...`
-            : "กำลังประทับลายน้ำและประกอบไฟล์ MP4..."
-        );
+      const finalFile = "out_final.mp4";
+      tempFiles.push(finalFile);
 
-        finalFile = "out_final.mp4";
-        tempFiles.push(finalFile);
-
-        // Render watermark to transparent PNG via HTML5 Canvas (no drawtext font issues)
-        let watermarkFile: string | null = null;
-        if (hasWatermark && watermarkText) {
-          const wmBytes = await createWatermarkPng(watermarkText, width, height);
-          if (wmBytes) {
-            watermarkFile = "watermark.png";
-            tempFiles.push(watermarkFile);
-            await ffmpeg.writeFile(watermarkFile, wmBytes, { signal });
-          }
+      // Render watermark to transparent PNG via HTML5 Canvas (no drawtext font issues)
+      let watermarkFile: string | null = null;
+      if (hasWatermark && watermarkText) {
+        const wmBytes = await createWatermarkPng(watermarkText, width, height);
+        if (wmBytes) {
+          watermarkFile = "watermark.png";
+          tempFiles.push(watermarkFile);
+          await ffmpeg.writeFile(watermarkFile, wmBytes, { signal });
         }
+      }
 
-        const args: string[] = ["-i", concatVideoFile];
-        let nextInputIdx = 1;
-        let watermarkInputIdx: number | null = null;
+      const finalArgs = buildFinalAudioMixArgs({
+        baseVideoFile: concatVideoFile,
+        outputFile: finalFile,
+        totalDurationSec: adjustedTotalDurationSec,
+        watermarkFile,
+        overlays,
+        autoDucking: Boolean(project.autoDucking),
+        duckingLevel: project.duckingLevel ?? 0.25,
+        voiceDuckIntervals,
+      });
 
-        if (watermarkFile) {
-          args.push("-i", watermarkFile);
-          watermarkInputIdx = nextInputIdx;
-          nextInputIdx += 1;
-        }
-
-        const overlayInputIndices: number[] = [];
-        for (const ov of overlays) {
-          if (ov.loop) {
-            args.push("-stream_loop", "-1");
-          }
-          args.push("-i", ov.fileName);
-          overlayInputIndices.push(nextInputIdx);
-          nextInputIdx += 1;
-        }
-
-        const filterParts: string[] = [];
-        const audioMixLabels: string[] = [];
-
-        if (watermarkInputIdx !== null) {
-          filterParts.push(
-            `[0:v][${watermarkInputIdx}:v]overlay=W-w-24:H-h-24:format=auto[vwm]`
-          );
-        }
-
-        if (overlays.length > 0) {
-          filterParts.push(
-            "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a0]"
-          );
-          audioMixLabels.push("[a0]");
-
-          overlays.forEach((ov, idx) => {
-            const inputIdx = overlayInputIndices[idx];
-            const chain: string[] = [];
-            if (ov.loop && ov.loopTargetDurationSec) {
-              const targetDur = ov.loopTargetDurationSec;
-              chain.push(`atrim=0:${targetDur.toFixed(3)}`);
-              chain.push("asetpts=PTS-STARTPTS");
-              if (targetDur > 1.2) {
-                const fadeOutStart = Math.max(0, targetDur - 0.5);
-                chain.push(`afade=t=out:st=${fadeOutStart.toFixed(3)}:d=0.5`);
-              }
-            } else if (ov.trimStartSec > 0 || ov.trimEndSec !== undefined) {
-              const endPart =
-                ov.trimEndSec !== undefined ? `:end=${ov.trimEndSec.toFixed(3)}` : "";
-              chain.push(`atrim=start=${ov.trimStartSec.toFixed(3)}${endPart}`);
-              chain.push("asetpts=PTS-STARTPTS");
-            }
-            chain.push("aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo");
-            chain.push(`volume=${ov.volume.toFixed(2)}`);
-            if (ov.delayMs > 0) {
-              chain.push(`adelay=${ov.delayMs}|${ov.delayMs}`);
-            }
-            if (
-              project.autoDucking &&
-              ov.trackKind === "bgm" &&
-              voiceDuckIntervals.length > 0
-            ) {
-              const duckFilter = buildAutoDuckingVolumeFilter(
-                voiceDuckIntervals,
-                project.duckingLevel ?? 0.25
-              );
-              if (duckFilter) {
-                chain.push(duckFilter);
-              }
-            }
-            const label = `ao${inputIdx}`;
-            filterParts.push(`[${inputIdx}:a]${chain.join(",")}[${label}]`);
-            audioMixLabels.push(`[${label}]`);
-          });
-
-          filterParts.push(
-            `${audioMixLabels.join("")}amix=inputs=${audioMixLabels.length}:duration=first:dropout_transition=0:normalize=0[aout]`
-          );
-        }
-
-        if (filterParts.length > 0) {
-          args.push("-filter_complex", filterParts.join(";"));
-        }
-
-        if (watermarkInputIdx !== null) {
-          args.push(
-            "-map",
-            "[vwm]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p"
-          );
-        } else {
-          args.push("-map", "0:v:0", "-c:v", "copy");
-        }
-
-        if (overlays.length > 0) {
-          args.push("-map", "[aout]", "-c:a", "aac", "-ar", "44100", "-ac", "2", "-b:a", "192k");
-        } else {
-          args.push("-map", "0:a:0", "-c:a", "copy");
-        }
-
-        args.push(
-          "-t",
-          Math.max(0.1, adjustedTotalDurationSec).toFixed(3),
-          "-movflags",
-          "+faststart",
-          finalFile
-        );
-
-        const mixCode = await ffmpeg.exec(args, -1, { signal });
-        if (mixCode !== 0) {
-          throw new Error("ไม่สามารถผสมเสียงและประกอบไฟล์ MP4 ขั้นสุดท้ายได้");
-        }
+      const mixCode = await ffmpeg.exec(finalArgs, -1, { signal });
+      if (mixCode !== 0) {
+        throw new Error("ไม่สามารถผสมเสียงและประกอบไฟล์ MP4 ขั้นสุดท้ายได้");
       }
 
       assertNotAborted(signal);

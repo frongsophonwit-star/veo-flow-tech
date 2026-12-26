@@ -8,6 +8,11 @@ import {
 } from "@/features/editor/editor-tool-panels";
 import { MobileEditorShell } from "@/features/editor/mobile-editor-shell";
 import { DEFAULT_AUDIO_MIXER_STATE } from "@/lib/audio/mixer-state";
+import { shouldResyncAudio } from "@/lib/audio/audio-sync";
+import {
+  buildFinalAudioMixArgs,
+  buildSilentClipInputArgs,
+} from "@/lib/video/ffmpeg-audio-builder";
 import {
   applyTransitionToAllSeams,
   updateSeamTransition,
@@ -507,5 +512,63 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
       timeSec: 0,
       clipId: "s1",
     });
+  });
+
+  it("14. shouldResyncAudio ignores drift < 0.25s and triggers resync at drift >= 0.25s", () => {
+    expect(shouldResyncAudio(4.0, 4.1)).toBe(false);
+    expect(shouldResyncAudio(4.0, 4.24)).toBe(false);
+    expect(shouldResyncAudio(4.0, 4.25)).toBe(true);
+    expect(shouldResyncAudio(4.5, 4.0)).toBe(true);
+  });
+
+  it("15. FFmpeg audio builder generates anullsrc for silent clips and valid amix + adelay + aac + faststart args", () => {
+    const silentArgs = buildSilentClipInputArgs({
+      inFile: "in_shot_0.mp4",
+      isImageShot: false,
+      trimStartSec: 0,
+      sourceTrimDurSec: 5,
+      outDurSec: 5,
+    });
+    expect(silentArgs).toContain("anullsrc=r=44100:cl=stereo");
+
+    const mixArgs = buildFinalAudioMixArgs({
+      baseVideoFile: "concat_base.mp4",
+      outputFile: "out_final.mp4",
+      totalDurationSec: 12,
+      watermarkFile: "watermark.png",
+      overlays: [
+        {
+          fileName: "voice_shot_0.webm",
+          trackKind: "voice",
+          delayMs: 1500,
+          trimStartSec: 0,
+          volume: 1,
+        },
+        {
+          fileName: "track_audio_0.wav",
+          trackKind: "bgm",
+          delayMs: 0,
+          trimStartSec: 0,
+          volume: 0.7,
+          loop: true,
+          loopTargetDurationSec: 12,
+        },
+      ],
+      autoDucking: true,
+      duckingLevel: 0.25,
+      voiceDuckIntervals: [{ startSec: 1.5, endSec: 5.5 }],
+    });
+
+    const fcIdx = mixArgs.indexOf("-filter_complex");
+    expect(fcIdx).toBeGreaterThan(-1);
+    const fc = mixArgs[fcIdx + 1];
+    expect(fc).toContain("amix=inputs=3:duration=first:dropout_transition=0:normalize=0[aout]");
+    expect(fc).toContain("adelay=1500|1500");
+    expect(mixArgs).toContain("-map");
+    expect(mixArgs).toContain("[vout]");
+    expect(mixArgs).toContain("[aout]");
+    expect(mixArgs).toContain("aac");
+    expect(mixArgs).toContain("192k");
+    expect(mixArgs).toContain("+faststart");
   });
 });

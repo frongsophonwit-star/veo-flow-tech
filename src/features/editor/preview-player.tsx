@@ -42,6 +42,7 @@ import {
   type EditorAudioMixerState,
 } from "@/lib/audio/mixer-state";
 import { sampleWaveformLevelAt } from "@/lib/audio/waveform";
+import { shouldResyncAudio } from "@/lib/audio/audio-sync";
 import { getStableBlobUrl } from "@/lib/video/blob-url-cache";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -498,7 +499,7 @@ export function PreviewPlayer({
             : asset?.durationSec || 5;
 
         if (playing && voiceTime >= 0 && voiceTime < dur) {
-          if (Math.abs(voiceEl.currentTime - voiceTime) > 0.28) {
+          if (shouldResyncAudio(voiceEl.currentTime, voiceTime)) {
             try {
               voiceEl.currentTime = voiceTime;
             } catch {
@@ -572,7 +573,7 @@ export function PreviewPlayer({
           // Avoid seeking right at the loop wrap boundary so native looping stays click-free
           const nearWrapBoundary =
             track.loop && (targetTrackTime < 0.25 || clipLen - targetTrackTime < 0.25);
-          if (!nearWrapBoundary && Math.abs(el.currentTime - targetTrackTime) > 0.35) {
+          if (!nearWrapBoundary && shouldResyncAudio(el.currentTime, targetTrackTime)) {
             try {
               el.currentTime = targetTrackTime;
             } catch {
