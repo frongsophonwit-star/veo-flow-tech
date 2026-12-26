@@ -43,6 +43,7 @@ interface MobileTimelineProps {
   onSplitAtPlayhead: () => void;
   onAddClipClick: () => void;
   onSelectTextShot: (shotId: string) => void;
+  onAddTextAtActiveShot?: () => void;
   onSelectVoiceShot: (shotId: string) => void;
   onSelectBgmTrack: (track: EditorTrackAudio) => void;
   onOpenSeamTransition?: (seamIndex: number) => void;
@@ -50,6 +51,59 @@ interface MobileTimelineProps {
 
 const MIN_PX_PER_SEC = 18;
 const MAX_PX_PER_SEC = 76;
+const AUDIO_ROW_H = 28;
+
+interface PackedAudioItem {
+  track: EditorTrackAudio;
+  startSec: number;
+  endSec: number;
+  isSfx: boolean;
+  label: string;
+}
+
+/**
+ * Packs overlapping audio tracks (e.g. multiple tracks starting at 0.0s)
+ * into separate non-overlapping horizontal sub-lanes so every track is visible and tappable.
+ */
+function packAudioIntoLanes(
+  tracks: EditorTrackAudio[],
+  audioAssetMap: Map<string, AudioAsset>,
+  totalDurationSec: number
+): PackedAudioItem[][] {
+  const lanes: PackedAudioItem[][] = [];
+  const laneEnds: number[] = [];
+
+  for (const tr of tracks) {
+    const asset = audioAssetMap.get(tr.audioAssetId);
+    const isSfx = tr.trackType === "sfx" || asset?.category === "sfx";
+    const dur = tr.loop
+      ? Math.max(totalDurationSec - tr.startTimeSec, 4)
+      : Math.max(1, asset?.durationSec ?? 4);
+    const item: PackedAudioItem = {
+      track: tr,
+      startSec: tr.startTimeSec,
+      endSec: tr.startTimeSec + dur,
+      isSfx,
+      label: `${asset?.name ?? (isSfx ? "SFX" : "BGM")}${tr.loop ? " (วน)" : ""}`,
+    };
+
+    let placed = false;
+    for (let i = 0; i < lanes.length; i += 1) {
+      if (item.startSec >= laneEnds[i] - 0.05) {
+        lanes[i].push(item);
+        laneEnds[i] = item.endSec;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      lanes.push([item]);
+      laneEnds.push(item.endSec);
+    }
+  }
+
+  return lanes;
+}
 
 export function MobileTimeline({
   project,
@@ -63,6 +117,7 @@ export function MobileTimeline({
   onSplitAtPlayhead,
   onAddClipClick,
   onSelectTextShot,
+  onAddTextAtActiveShot,
   onSelectVoiceShot,
   onSelectBgmTrack,
   onOpenSeamTransition,
@@ -76,7 +131,6 @@ export function MobileTimeline({
     [sortedShots]
   );
 
-  // Include audio track ends in total scrollable timeline length
   const effectiveTimelineDur = React.useMemo(() => {
     let maxEnd = Math.max(totalDurationSec, 6);
     for (const tr of project.bgmTracks) {
@@ -91,7 +145,7 @@ export function MobileTimeline({
 
   const timelineWidthPx = Math.max(
     320,
-    Math.ceil(effectiveTimelineDur * pxPerSec) + 72
+    Math.ceil(effectiveTimelineDur * pxPerSec) + 84
   );
 
   const tickStepSec = pxPerSec >= 50 ? 2 : pxPerSec >= 28 ? 5 : 10;
@@ -127,6 +181,18 @@ export function MobileTimeline({
     Boolean(it.shot.textOverlay?.text?.trim())
   );
 
+  const packedAudioLanes = React.useMemo(
+    () =>
+      packAudioIntoLanes(project.bgmTracks, audioAssetMap, totalDurationSec),
+    [project.bgmTracks, audioAssetMap, totalDurationSec]
+  );
+
+  const totalAudioRows = Math.max(
+    1,
+    (voiceItems.length > 0 ? 1 : 0) + packedAudioLanes.length
+  );
+  const audioSectionHeightPx = totalAudioRows * AUDIO_ROW_H + 8;
+
   return (
     <div
       className="rounded-xl border border-slate-800/90 bg-[#0B101D] overflow-hidden select-none"
@@ -134,23 +200,31 @@ export function MobileTimeline({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Compact Pro Timeline Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-800/90 bg-[#0E1424]">
-        <div className="flex items-center gap-1.5">
+      <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-800/90 bg-[#0E1424]">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             disabled={sortedShots.length === 0}
             onClick={onSplitAtPlayhead}
-            className="min-h-[36px] px-2.5 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-xs font-medium text-blue-200 inline-flex items-center gap-1 cursor-pointer"
+            className="min-h-[36px] px-2.5 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-xs font-medium text-blue-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Scissors className="h-3.5 w-3.5" />
             แบ่งครึ่ง
           </button>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+          <button
+            type="button"
+            onClick={onAddClipClick}
+            className="min-h-[36px] px-2.5 rounded-lg border border-cyan-500/35 bg-cyan-600/15 hover:bg-cyan-600/25 text-xs font-medium text-cyan-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            แทรกคลิป
+          </button>
+          <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
             {formatTimecode(currentTimeSec)} / {formatTimecode(totalDurationSec)}
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             aria-label="ย่อไทม์ไลน์"
@@ -181,15 +255,18 @@ export function MobileTimeline({
           <div className="h-7 border-b border-slate-800/80 flex items-center justify-center text-[9px] font-mono text-slate-500">
             เวลา
           </div>
-          <div className="h-14 border-b border-slate-800/80 flex flex-col items-center justify-center gap-0.5 text-blue-300">
+          <div className="h-16 border-b border-slate-800/80 flex flex-col items-center justify-center gap-0.5 text-blue-300">
             <Film className="h-3.5 w-3.5" />
             <span>V1 วิดีโอ</span>
           </div>
-          <div className="h-8 border-b border-slate-800/80 flex items-center justify-center gap-1 text-sky-300">
+          <div className="h-9 border-b border-slate-800/80 flex items-center justify-center gap-1 text-sky-300">
             <Type className="h-3 w-3" />
             <span>V2</span>
           </div>
-          <div className="h-10 flex items-center justify-center gap-1 text-emerald-300">
+          <div
+            style={{ height: `${audioSectionHeightPx}px` }}
+            className="flex flex-col items-center justify-center gap-0.5 text-emerald-300"
+          >
             <Music className="h-3 w-3" />
             <span>A1-A3</span>
           </div>
@@ -239,13 +316,13 @@ export function MobileTimeline({
               ))}
             </div>
 
-            {/* V1: Video Clips Lane (Proportional Widths) */}
-            <div className="relative h-14 border-b border-slate-800/80 bg-[#080C16]">
+            {/* V1: Video Clips Lane (h-16 with generous px-3.5 padding so ⋈ never obscures labels) */}
+            <div className="relative h-16 border-b border-slate-800/80 bg-[#080C16]">
               {shotTimings.map((it) => {
                 const isSelected = it.shot.id === selectedShotId;
                 const isHighlighted = highlightedItemId === it.shot.id;
                 const leftPx = it.timelineStartSec * pxPerSec;
-                const widthPx = Math.max(38, it.effectiveDurationSec * pxPerSec);
+                const widthPx = Math.max(54, it.effectiveDurationSec * pxPerSec);
                 return (
                   <button
                     key={it.shot.id}
@@ -274,11 +351,11 @@ export function MobileTimeline({
                         className="absolute inset-0 w-full h-full object-cover opacity-45 pointer-events-none select-none"
                       />
                     )}
-                    <div className="relative z-10 h-full px-1.5 py-1 flex flex-col justify-between bg-gradient-to-t from-black/75 via-black/20 to-black/45">
-                      <span className="text-[10px] font-bold text-white truncate">
+                    <div className="relative z-10 h-full px-3.5 py-1.5 flex flex-col justify-between bg-gradient-to-t from-black/80 via-black/25 to-black/50">
+                      <span className="text-[11px] font-bold text-white truncate leading-tight">
                         #{it.index + 1} {it.shot.title}
                       </span>
-                      <span className="text-[9px] font-mono text-slate-200">
+                      <span className="text-[10px] font-mono text-slate-200 leading-tight">
                         {formatDurationShort(it.effectiveDurationSec)}
                       </span>
                     </div>
@@ -324,119 +401,167 @@ export function MobileTimeline({
                   );
                 })}
 
-              {/* Quick + Add Clip block at end of V1 */}
+              {/* Quick + Add Clip block at end of V1 (44x44px hit area, z-20, stopPropagation) */}
               <button
                 type="button"
-                onClick={onAddClipClick}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddClipClick();
+                }}
                 aria-label="เพิ่มคลิปวิดีโอ"
-                style={{ left: `${totalDurationSec * pxPerSec + 4}px` }}
-                className="absolute top-1 bottom-1 w-12 rounded-lg border border-dashed border-blue-500/50 bg-blue-950/20 text-blue-300 flex items-center justify-center cursor-pointer"
+                title="เพิ่มคลิปวิดีโอ"
+                style={{ left: `${totalDurationSec * pxPerSec + 6}px` }}
+                className="absolute top-1/2 -translate-y-1/2 z-20 min-w-[44px] min-h-[44px] rounded-lg border border-dashed border-blue-400/70 bg-blue-950/35 hover:bg-blue-900/45 text-blue-200 flex items-center justify-center cursor-pointer"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4.5 w-4.5" />
               </button>
             </div>
 
-            {/* V2: Text / Subtitle Bars Lane */}
-            <div className="relative h-8 border-b border-slate-800/80 bg-[#0A0F1B]">
-              {textItems.length === 0 && (
-                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-600">
-                  ยังไม่มีซับไตเติล
-                </span>
+            {/* V2: Text / Subtitle Bars Lane (tapping empty lane or bar opens ข้อความ sheet) */}
+            <div className="relative h-9 border-b border-slate-800/80 bg-[#0A0F1B]">
+              {textItems.length === 0 ? (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddTextAtActiveShot?.();
+                  }}
+                  className="absolute inset-0 w-full h-full px-3 flex items-center text-[11px] text-slate-400 hover:text-sky-300 text-left cursor-pointer"
+                >
+                  + แตะเพื่อเพิ่มข้อความ / ซับไตเติล
+                </button>
+              ) : (
+                textItems.map((it) => {
+                  const leftPx = it.timelineStartSec * pxPerSec;
+                  const widthPx = Math.max(
+                    44,
+                    it.effectiveDurationSec * pxPerSec
+                  );
+                  return (
+                    <button
+                      key={`txt-${it.shot.id}`}
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectTextShot(it.shot.id);
+                      }}
+                      style={{ left: `${leftPx}px`, width: `${widthPx - 2}px` }}
+                      className="absolute top-1 bottom-1 rounded-md border border-sky-400/60 bg-sky-600/35 px-2 flex items-center gap-1 text-[10px] text-sky-100 truncate cursor-pointer"
+                    >
+                      <Type className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {it.shot.textOverlay?.text}
+                      </span>
+                    </button>
+                  );
+                })
               )}
-              {textItems.map((it) => {
-                const leftPx = it.timelineStartSec * pxPerSec;
-                const widthPx = Math.max(36, it.effectiveDurationSec * pxPerSec);
-                return (
-                  <button
-                    key={`txt-${it.shot.id}`}
-                    type="button"
-                    onClick={() => onSelectTextShot(it.shot.id)}
-                    style={{ left: `${leftPx}px`, width: `${widthPx - 2}px` }}
-                    className="absolute top-1 bottom-1 rounded-md border border-sky-400/50 bg-sky-600/30 px-1.5 flex items-center gap-1 text-[10px] text-sky-100 truncate cursor-pointer"
-                  >
-                    <Type className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate">
-                      {it.shot.textOverlay?.text}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
 
-            {/* A1-A3: Voiceover + BGM + SFX Audio Lane */}
-            <div className="relative h-10 bg-[#071115]">
-              {voiceItems.length === 0 && project.bgmTracks.length === 0 && (
-                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-600">
+            {/* A1-A3: Auto-Stacked Non-Overlapping Audio Lanes */}
+            <div
+              style={{ height: `${audioSectionHeightPx}px` }}
+              className="relative bg-[#071115] py-1"
+            >
+              {voiceItems.length === 0 && packedAudioLanes.length === 0 && (
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-500">
                   แตะ &ldquo;เสียง&rdquo; เพื่อเพิ่มพากย์ / เพลง BGM / SFX
                 </span>
               )}
 
-              {/* Voiceover blocks (A1) */}
-              {voiceItems.map((it) => {
-                const voiceAsset = it.shot.voiceAssetId
-                  ? audioAssetMap.get(it.shot.voiceAssetId)
-                  : undefined;
-                const leftPx =
-                  (it.timelineStartSec + (it.shot.voiceOffsetSec || 0)) *
-                  pxPerSec;
-                const dur = Math.min(
-                  it.effectiveDurationSec,
-                  Math.max(1, voiceAsset?.durationSec ?? it.effectiveDurationSec)
-                );
-                const widthPx = Math.max(36, dur * pxPerSec);
-                return (
-                  <button
-                    key={`v-${it.shot.id}`}
-                    type="button"
-                    onClick={() => onSelectVoiceShot(it.shot.id)}
-                    style={{ left: `${leftPx}px`, width: `${widthPx - 2}px` }}
-                    className="absolute top-1 h-3.5 rounded border border-blue-400/50 bg-blue-600/40 px-1 flex items-center gap-1 text-[9px] text-blue-100 truncate cursor-pointer"
-                  >
-                    <Mic className="h-2.5 w-2.5 shrink-0" />
-                    <span className="truncate">
-                      {voiceAsset?.name ?? "เสียงพากย์"}
-                    </span>
-                  </button>
-                );
-              })}
+              {/* Row 0 (if voiceovers exist): A1 Voiceovers */}
+              {voiceItems.length > 0 && (
+                <div
+                  className="relative"
+                  style={{ height: `${AUDIO_ROW_H}px` }}
+                >
+                  {voiceItems.map((it) => {
+                    const voiceAsset = it.shot.voiceAssetId
+                      ? audioAssetMap.get(it.shot.voiceAssetId)
+                      : undefined;
+                    const leftPx =
+                      (it.timelineStartSec + (it.shot.voiceOffsetSec || 0)) *
+                      pxPerSec;
+                    const dur = Math.min(
+                      it.effectiveDurationSec,
+                      Math.max(
+                        1,
+                        voiceAsset?.durationSec ?? it.effectiveDurationSec
+                      )
+                    );
+                    const widthPx = Math.max(44, dur * pxPerSec);
+                    return (
+                      <button
+                        key={`v-${it.shot.id}`}
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectVoiceShot(it.shot.id);
+                        }}
+                        style={{ left: `${leftPx}px`, width: `${widthPx - 2}px` }}
+                        className="absolute top-0.5 bottom-0.5 rounded-md border border-blue-400/60 bg-blue-600/40 px-2 flex items-center gap-1 text-[10px] text-blue-100 truncate cursor-pointer"
+                      >
+                        <Mic className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {voiceAsset?.name ?? "เสียงพากย์"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-              {/* BGM / SFX blocks (A2/A3) */}
-              {project.bgmTracks.map((tr) => {
-                const asset = audioAssetMap.get(tr.audioAssetId);
-                const isSfx = tr.trackType === "sfx" || asset?.category === "sfx";
-                const dur = tr.loop
-                  ? Math.max(totalDurationSec - tr.startTimeSec, 4)
-                  : Math.max(1, asset?.durationSec ?? 4);
-                const leftPx = tr.startTimeSec * pxPerSec;
-                const widthPx = Math.max(40, dur * pxPerSec);
-                const isHighlighted = highlightedItemId === tr.id;
-                return (
-                  <button
-                    key={tr.id}
-                    type="button"
-                    onClick={() => onSelectBgmTrack(tr)}
-                    style={{ left: `${leftPx}px`, width: `${widthPx - 2}px` }}
-                    className={cn(
-                      "absolute bottom-1 h-4.5 rounded border px-1.5 flex items-center gap-1 text-[9px] font-medium truncate cursor-pointer",
-                      isHighlighted
-                        ? "border-emerald-300 ring-1 ring-emerald-300 bg-emerald-500/40 text-white"
-                        : isSfx
-                          ? "border-teal-400/60 bg-teal-600/35 text-teal-100"
-                          : "border-emerald-400/60 bg-emerald-600/35 text-emerald-100"
-                    )}
-                  >
-                    {isSfx ? (
-                      <Sparkles className="h-2.5 w-2.5 shrink-0" />
-                    ) : (
-                      <Music className="h-2.5 w-2.5 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {asset?.name ?? (isSfx ? "SFX" : "BGM")}
-                      {tr.loop ? " (วน)" : ""}
-                    </span>
-                  </button>
-                );
-              })}
+              {/* Stacked Sub-Lanes for BGM & SFX (overlapping clips never cover each other!) */}
+              {packedAudioLanes.map((lane, laneIdx) => (
+                <div
+                  key={`alane-${laneIdx}`}
+                  className="relative"
+                  style={{ height: `${AUDIO_ROW_H}px` }}
+                >
+                  {lane.map((item) => {
+                    const leftPx = item.startSec * pxPerSec;
+                    const widthPx = Math.max(
+                      48,
+                      (item.endSec - item.startSec) * pxPerSec
+                    );
+                    const isHighlighted = highlightedItemId === item.track.id;
+                    return (
+                      <button
+                        key={item.track.id}
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectBgmTrack(item.track);
+                        }}
+                        style={{
+                          left: `${leftPx}px`,
+                          width: `${widthPx - 2}px`,
+                        }}
+                        className={cn(
+                          "absolute top-0.5 bottom-0.5 rounded-md border px-2 flex items-center gap-1 text-[10px] font-medium truncate cursor-pointer",
+                          isHighlighted
+                            ? "border-emerald-300 ring-1 ring-emerald-300 bg-emerald-500/45 text-white"
+                            : item.isSfx
+                              ? "border-teal-400/65 bg-teal-600/40 text-teal-100"
+                              : "border-emerald-400/65 bg-emerald-600/40 text-emerald-100"
+                        )}
+                      >
+                        {item.isSfx ? (
+                          <Sparkles className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Music className="h-3 w-3 shrink-0" />
+                        )}
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
             </div>
 
             {/* Vertical Blue Playhead Line (pointer-events-none) + Draggable Top Knob */}

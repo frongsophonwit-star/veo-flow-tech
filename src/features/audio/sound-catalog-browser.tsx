@@ -41,6 +41,7 @@ export interface AddAudioTrackOptions {
 interface SoundCatalogBrowserProps {
   mode: "editor" | "library";
   compact?: boolean;
+  catalogScope?: "all" | "bgm" | "sfx";
   audioAssets: AudioAsset[];
   currentTimeSec?: number;
   selectedShotAvailable?: boolean;
@@ -62,6 +63,7 @@ const FILTER_PILLS: { id: SoundBrowserTab; labelTh: string }[] = [
 export function SoundCatalogBrowser({
   mode,
   compact = false,
+  catalogScope = "all",
   audioAssets,
   currentTimeSec = 0,
   selectedShotAvailable = false,
@@ -70,7 +72,33 @@ export function SoundCatalogBrowser({
   onSavedToLibrary,
   onSendToEditor,
 }: SoundCatalogBrowserProps) {
-  const [activeTab, setActiveTab] = React.useState<SoundBrowserTab>("all");
+  const defaultTab: SoundBrowserTab =
+    catalogScope === "bgm"
+      ? "bgm"
+      : catalogScope === "sfx"
+        ? "cinematic"
+        : "all";
+  const [activeTab, setActiveTab] = React.useState<SoundBrowserTab>(defaultTab);
+
+  React.useEffect(() => {
+    if (catalogScope === "bgm") setActiveTab("bgm");
+    else if (catalogScope === "sfx") setActiveTab("cinematic");
+    else setActiveTab("all");
+  }, [catalogScope]);
+
+  const visibleFilterPills = React.useMemo(() => {
+    if (catalogScope === "bgm") {
+      return FILTER_PILLS.filter(
+        (p) => p.id === "bgm" || p.id === "nature" || p.id === "mine"
+      );
+    }
+    if (catalogScope === "sfx") {
+      return FILTER_PILLS.filter(
+        (p) => p.id === "cinematic" || p.id === "creator" || p.id === "mine"
+      );
+    }
+    return FILTER_PILLS;
+  }, [catalogScope]);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [externalItems, setExternalItems] = React.useState<SoundCatalogItem[]>([]);
   const [previewingId, setPreviewingId] = React.useState<string | null>(null);
@@ -296,7 +324,7 @@ export function SoundCatalogBrowser({
 
       {/* Category Filter Pills */}
       <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-        {FILTER_PILLS.map((pill) => {
+        {visibleFilterPills.map((pill) => {
           const active = activeTab === pill.id;
           return (
             <button

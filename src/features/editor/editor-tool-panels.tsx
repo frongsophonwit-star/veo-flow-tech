@@ -55,6 +55,7 @@ import type {
 } from "@/types/studio";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 
 function EmptyShotNotice({ message }: { message: string }) {
@@ -1231,6 +1232,7 @@ export function BgmSfxPanel({
   bgmTracks,
   currentTimeSec = 0,
   focusedTrackId = null,
+  panelMode = "all",
   autoDucking = false,
   duckingLevel = 0.25,
   onUpdateAutoDucking,
@@ -1242,6 +1244,7 @@ export function BgmSfxPanel({
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
   focusedTrackId?: string | null;
+  panelMode?: "all" | "bgm" | "sfx" | "mixer";
   autoDucking?: boolean;
   duckingLevel?: number;
   onUpdateAutoDucking?: (patch: {
@@ -1252,6 +1255,9 @@ export function BgmSfxPanel({
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
   onDeleteBgmTrack: (trackId: string) => void;
 }) {
+  const [pendingDeleteTrackId, setPendingDeleteTrackId] = React.useState<
+    string | null
+  >(null);
   const audioMap = React.useMemo(
     () => new Map(audioAssets.map((a) => [a.id, a])),
     [audioAssets]
@@ -1266,10 +1272,19 @@ export function BgmSfxPanel({
     el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [focusedTrackId]);
 
+  const showAutoDucking =
+    (panelMode === "all" || panelMode === "bgm" || panelMode === "mixer") &&
+    Boolean(onUpdateAutoDucking);
+  const showCatalog =
+    panelMode === "all" || panelMode === "bgm" || panelMode === "sfx";
+  const showActiveList = panelMode === "all" || panelMode === "mixer";
+  const catalogScope =
+    panelMode === "bgm" ? "bgm" : panelMode === "sfx" ? "sfx" : "all";
+
   return (
     <div className="space-y-4">
       {/* Auto-Ducking Control */}
-      {onUpdateAutoDucking && (
+      {showAutoDucking && onUpdateAutoDucking && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-3 space-y-2.5">
           <label className="flex items-center justify-between gap-2 cursor-pointer">
             <div className="min-w-0">
@@ -1317,15 +1332,19 @@ export function BgmSfxPanel({
       )}
 
       {/* 24-Sound Copyright-Free Catalog + Local Uploads */}
-      <SoundCatalogBrowser
-        mode="editor"
-        compact
-        audioAssets={audioAssets}
-        currentTimeSec={currentTimeSec}
-        onAddTrackToTimeline={onAddBgmTrack}
-      />
+      {showCatalog && (
+        <SoundCatalogBrowser
+          mode="editor"
+          compact
+          catalogScope={catalogScope}
+          audioAssets={audioAssets}
+          currentTimeSec={currentTimeSec}
+          onAddTrackToTimeline={onAddBgmTrack}
+        />
+      )}
 
       {/* Active BGM / SFX Tracks on Timeline */}
+      {showActiveList && (
       <div className="space-y-2 pt-2 border-t border-slate-800">
         <span className="text-xs font-semibold text-slate-300">
           แทร็กเพลง / SFX ที่ใช้งานอยู่ ({bgmTracks.length})
@@ -1396,7 +1415,7 @@ export function BgmSfxPanel({
                         variant="ghost"
                         size="icon"
                         className="h-8 w-8 text-slate-400 hover:text-red-400"
-                        onClick={() => onDeleteBgmTrack(track.id)}
+                        onClick={() => setPendingDeleteTrackId(track.id)}
                         aria-label="ลบแทร็กเสียง"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1448,6 +1467,21 @@ export function BgmSfxPanel({
           </div>
         )}
       </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteTrackId)}
+        title="ยืนยันลบแทร็กเสียง?"
+        description="แทร็กเสียงนี้จะถูกลบออกจากไทม์ไลน์ (ไฟล์เสียงในคลังจะยังคงอยู่)"
+        confirmLabel="ยืนยันลบแทร็ก"
+        onConfirm={() => {
+          if (pendingDeleteTrackId) {
+            onDeleteBgmTrack(pendingDeleteTrackId);
+            setPendingDeleteTrackId(null);
+          }
+        }}
+        onCancel={() => setPendingDeleteTrackId(null)}
+      />
     </div>
   );
 }

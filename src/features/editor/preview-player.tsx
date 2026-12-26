@@ -884,9 +884,25 @@ export function PreviewPlayer({
           )}
         />
       ) : null}
+      {/* Persistent Thumbnail Poster Layer behind <video> to prevent black flash during src switch / seek */}
+      {!isImageShot && activeItem?.shot.thumbnailDataUrl && !hideVideoTrack && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={activeItem.shot.thumbnailDataUrl}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          style={videoVisualStyle}
+          className={cn(
+            "pointer-events-none select-none absolute inset-0 z-0 w-full h-full transition-none",
+            activeFrameFit === "cover" ? "object-cover" : "object-contain"
+          )}
+        />
+      )}
       <video
         ref={videoRef}
         playsInline
+        poster={activeItem?.shot.thumbnailDataUrl || undefined}
         style={videoVisualStyle}
         className={cn(
           "relative z-[1] w-full h-full transition-none",

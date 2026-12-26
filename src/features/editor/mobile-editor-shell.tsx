@@ -85,6 +85,9 @@ export type MobileDockTool =
   | "transition"
   | "text"
   | "bgm"
+  | "sfx"
+  | "voice"
+  | "volume"
   | "ai";
 
 interface MobileEditorShellProps {
@@ -136,7 +139,10 @@ interface MobileEditorShellProps {
   onCreateProject: () => void;
   onRenameProject: (name: string) => void;
   onToggleAspectRatio: (ratio: EditorAspectRatio) => void;
-  onUploadVideos: (files: FileList) => void;
+  onUploadVideos: (
+    files: FileList,
+    insertMode?: "append" | "at-playhead"
+  ) => void;
   onOpenLibraryPicker: () => void;
   onOpenExport: () => void;
   onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
@@ -150,6 +156,19 @@ interface MobileEditorShellProps {
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
   onDeleteBgmTrack: (trackId: string) => void;
 }
+
+const SHEET_TITLE_MAP: Record<MobileDockTool, string> = {
+  trim: "ตัดแต่งและความเร็ว",
+  audio: "ปรับระดับเสียง & มิกเซอร์",
+  effects: "ฟิลเตอร์สีและปรับแสง",
+  transition: "ทรานซิชันเปลี่ยนฉาก",
+  text: "ข้อความ / ซับไตเติลไทย",
+  bgm: "เพลงพื้นหลัง (BGM) และธรรมชาติ",
+  sfx: "เอฟเฟกต์เสียง (SFX)",
+  voice: "อัดเสียงพากย์ไทย",
+  volume: "ปรับระดับเสียง & มิกเซอร์",
+  ai: "ผู้ช่วย AI ตัดแต่ง & เจนภาพ",
+};
 
 const MOBILE_DOCK_ITEMS: {
   id: MobileDockTool;
@@ -314,7 +333,7 @@ export function MobileEditorShell({
     tool === "effects" ||
     tool === "transition" ||
     tool === "text" ||
-    tool === "audio";
+    tool === "voice";
 
   const handleOpenToolSheet = (tool: MobileDockTool) => {
     if (requiresClip(tool) && sortedShots.length === 0) {
@@ -332,6 +351,7 @@ export function MobileEditorShell({
 
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [addClipSheetOpen, setAddClipSheetOpen] = React.useState(false);
+  const uploadInsertModeRef = React.useRef<"append" | "at-playhead">("append");
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const shotStripRef = React.useRef<HTMLDivElement | null>(null);
   const bgmStripRef = React.useRef<HTMLButtonElement | null>(null);
@@ -713,7 +733,7 @@ export function MobileEditorShell({
         multiple
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            onUploadVideos(e.target.files);
+            onUploadVideos(e.target.files, uploadInsertModeRef.current);
             setAddClipSheetOpen(false);
           }
           e.target.value = "";
@@ -944,13 +964,22 @@ export function MobileEditorShell({
               onSelectShotAndSeek(shotId);
               setActiveSheet("text");
             }}
+            onAddTextAtActiveShot={() => {
+              if (sortedShots.length === 0) {
+                showDockToast("กรุณาเพิ่มคลิปวิดีโอก่อนปรับแต่ง");
+                return;
+              }
+              setActiveSheet("text");
+            }}
             onSelectVoiceShot={(shotId) => {
               onSelectShotAndSeek(shotId);
-              setActiveSheet("audio");
+              setDockSubmenu("audio");
+              setActiveSheet("volume");
             }}
             onSelectBgmTrack={(track) => {
               setFocusedBgmTrackId(track.id);
-              setActiveSheet("bgm");
+              setDockSubmenu("audio");
+              setActiveSheet("volume");
             }}
             onOpenSeamTransition={onOpenSeamTransition}
           />
@@ -1153,17 +1182,17 @@ export function MobileEditorShell({
       </section>
 
       {/* 4. Half-Height Non-Blocking Bottom Sheet Drawer (max-h-[46vh], top preview stays visible) */}
-      {activeSheet && activeDockDef && (
+      {activeSheet && (
         <>
           <div
             aria-hidden="true"
             onClick={() => setActiveSheet(null)}
             className="fixed inset-x-0 top-0 bottom-[58px] z-30 bg-black/25"
           />
-          <div className="fixed inset-x-0 bottom-[58px] z-40 rounded-t-2xl border-t border-slate-700 bg-[#0B1222]/98 backdrop-blur-md shadow-2xl flex flex-col max-h-[46vh]">
+          <div className="fixed inset-x-0 bottom-[58px] z-40 rounded-t-2xl border-t border-slate-700 bg-[#0B1222]/98 backdrop-blur-md shadow-2xl flex flex-col max-h-[48vh]">
             <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-800 shrink-0">
               <span className="text-xs font-semibold text-white truncate">
-                {activeDockDef.sheetTitleTh}
+                {SHEET_TITLE_MAP[activeSheet] ?? activeDockDef?.sheetTitleTh ?? "เครื่องมือ"}
               </span>
               <div className="flex items-center gap-1 shrink-0">
                 <Button
@@ -1233,7 +1262,7 @@ export function MobileEditorShell({
                   audioAssets={audioAssets}
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
-                  focusedTrackId={focusedBgmTrackId}
+                  panelMode="bgm"
                   autoDucking={Boolean(project.autoDucking)}
                   duckingLevel={project.duckingLevel ?? 0.25}
                   onUpdateAutoDucking={onUpdateAutoDucking}
@@ -1241,6 +1270,98 @@ export function MobileEditorShell({
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
                 />
+              )}
+              {activeSheet === "sfx" && (
+                <BgmSfxPanel
+                  audioAssets={audioAssets}
+                  bgmTracks={project.bgmTracks}
+                  currentTimeSec={currentTimeSec}
+                  panelMode="sfx"
+                  onAddBgmTrack={onAddBgmTrack}
+                  onUpdateBgmTrack={onUpdateBgmTrack}
+                  onDeleteBgmTrack={onDeleteBgmTrack}
+                />
+              )}
+              {activeSheet === "voice" && (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-950/20 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      {isRecordingVoice ? (
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          className="min-h-[40px] px-3.5 text-xs animate-pulse"
+                          onClick={handleStopCompactVoiceRecord}
+                        >
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                          หยุดอัด ({String(Math.floor(recordElapsedSec / 60)).padStart(2, "0")}:
+                          {String(recordElapsedSec % 60).padStart(2, "0")})
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="min-h-[40px] px-3.5 text-xs bg-rose-600 hover:bg-rose-500 text-white"
+                          onClick={() => void handleStartCompactVoiceRecord()}
+                        >
+                          <Mic className="h-3.5 w-3.5" />
+                          เริ่มอัดเสียงพากย์
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSheet(null);
+                          setVoiceRecBarOpen(true);
+                        }}
+                        className="text-[11px] text-rose-200 underline cursor-pointer"
+                      >
+                        ย่อเป็นแถบเล็ก
+                      </button>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-all duration-75"
+                        style={{ width: `${Math.round(micLevel * 100)}%` }}
+                      />
+                    </div>
+                    {micBarError && (
+                      <p className="text-xs text-rose-300">{micBarError}</p>
+                    )}
+                  </div>
+                  <ShotAudioPanel
+                    selectedShot={selectedShot}
+                    shotIndex={selectedShotIndex}
+                    audioAssets={audioAssets}
+                    onUpdateShot={onUpdateShot}
+                  />
+                </div>
+              )}
+              {activeSheet === "volume" && (
+                <div className="space-y-4">
+                  {selectedShot && (
+                    <ShotAudioPanel
+                      selectedShot={selectedShot}
+                      shotIndex={selectedShotIndex}
+                      audioAssets={audioAssets}
+                      onUpdateShot={onUpdateShot}
+                    />
+                  )}
+                  <BgmSfxPanel
+                    audioAssets={audioAssets}
+                    bgmTracks={project.bgmTracks}
+                    currentTimeSec={currentTimeSec}
+                    focusedTrackId={focusedBgmTrackId}
+                    panelMode="mixer"
+                    autoDucking={Boolean(project.autoDucking)}
+                    duckingLevel={project.duckingLevel ?? 0.25}
+                    onUpdateAutoDucking={onUpdateAutoDucking}
+                    onAddBgmTrack={onAddBgmTrack}
+                    onUpdateBgmTrack={onUpdateBgmTrack}
+                    onDeleteBgmTrack={onDeleteBgmTrack}
+                  />
+                </div>
               )}
               {activeSheet === "ai" && (
                 <AiAssistPanel
@@ -1358,9 +1479,14 @@ export function MobileEditorShell({
               type="button"
               onClick={() => {
                 setVoiceRecBarOpen(false);
-                setActiveSheet((prev) => (prev === "bgm" ? null : "bgm"));
+                setActiveSheet((prev) => (prev === "sfx" ? null : "sfx"));
               }}
-              className="min-h-[44px] min-w-[68px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-2 shrink-0 text-slate-300 active:bg-slate-800/70 cursor-pointer"
+              className={cn(
+                "min-h-[44px] min-w-[68px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-2 shrink-0 transition-colors cursor-pointer",
+                activeSheet === "sfx"
+                  ? "bg-teal-600/25 text-teal-200"
+                  : "text-slate-300 active:bg-slate-800/70"
+              )}
             >
               <AudioLines className="h-4 w-4 shrink-0 text-teal-300" />
               <span className="text-[10px] font-medium whitespace-nowrap">
@@ -1375,12 +1501,12 @@ export function MobileEditorShell({
                   showDockToast("กรุณาเพิ่มคลิปวิดีโอก่อนปรับแต่ง");
                   return;
                 }
-                setActiveSheet(null);
-                setVoiceRecBarOpen((v) => !v);
+                setVoiceRecBarOpen(false);
+                setActiveSheet((prev) => (prev === "voice" ? null : "voice"));
               }}
               className={cn(
                 "min-h-[44px] min-w-[74px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-2 shrink-0 transition-colors cursor-pointer",
-                voiceRecBarOpen
+                activeSheet === "voice" || voiceRecBarOpen
                   ? "bg-rose-600/25 text-rose-300"
                   : "text-slate-300 active:bg-slate-800/70"
               )}
@@ -1393,10 +1519,14 @@ export function MobileEditorShell({
 
             <button
               type="button"
-              onClick={() => handleOpenToolSheet("audio")}
+              onClick={() => {
+                setVoiceRecBarOpen(false);
+                setFocusedBgmTrackId(null);
+                setActiveSheet((prev) => (prev === "volume" ? null : "volume"));
+              }}
               className={cn(
                 "min-h-[44px] min-w-[82px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-2 shrink-0 transition-colors cursor-pointer",
-                activeSheet === "audio"
+                activeSheet === "volume" || activeSheet === "audio"
                   ? "bg-blue-600/25 text-blue-300"
                   : "text-slate-300 active:bg-slate-800/70"
               )}
@@ -1477,26 +1607,42 @@ export function MobileEditorShell({
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <Button
                 type="button"
-                className="min-h-12"
-                onClick={() => fileInputRef.current?.click()}
+                className="min-h-12 justify-start px-4"
+                onClick={() => {
+                  uploadInsertModeRef.current = "append";
+                  fileInputRef.current?.click();
+                }}
               >
                 <Upload className="h-4 w-4" />
-                อัปโหลดจากเครื่อง
+                เพิ่มต่อท้ายไทม์ไลน์
               </Button>
               <Button
                 type="button"
                 variant="secondary"
-                className="min-h-12"
+                className="min-h-12 justify-start px-4"
+                disabled={sortedShots.length === 0}
+                onClick={() => {
+                  uploadInsertModeRef.current = "at-playhead";
+                  fileInputRef.current?.click();
+                }}
+              >
+                <Plus className="h-4 w-4 text-cyan-400" />
+                แทรกตรงจุดหัวอ่าน
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-12 justify-start px-4"
                 onClick={() => {
                   setAddClipSheetOpen(false);
                   onOpenLibraryPicker();
                 }}
               >
                 <FolderOpen className="h-4 w-4" />
-                ดึงจากคลังผลงาน
+                เลือกจากคลังผลงาน
               </Button>
             </div>
           </div>

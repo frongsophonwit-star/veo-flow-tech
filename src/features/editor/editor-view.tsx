@@ -692,7 +692,10 @@ export function EditorView() {
     setCurrentTimeSec(0);
   };
 
-  const handleUploadVideos = async (files: FileList) => {
+  const handleUploadVideos = async (
+    files: FileList,
+    insertMode: "append" | "at-playhead" = "append"
+  ) => {
     if (!activeProject) return;
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
@@ -703,7 +706,12 @@ export function EditorView() {
 
     try {
       const nextShots = [...sortedShots];
+      let insertCursor =
+        insertMode === "at-playhead" && selectedShotIndex >= 0
+          ? Math.min(nextShots.length, selectedShotIndex + 1)
+          : nextShots.length;
       let addedCount = 0;
+      let lastAddedShotId: string | null = null;
       let failedCount = 0;
       let quotaHit = false;
       let cancelled = false;
@@ -770,7 +778,9 @@ export function EditorView() {
               audioFadeOutSec: 0,
               frameFit: "contain",
             };
-            nextShots.push(imageShot);
+            nextShots.splice(insertCursor, 0, imageShot);
+            insertCursor += 1;
+            lastAddedShotId = imageShot.id;
           } else {
             const meta = await probeVideoMetadata(file);
             const cleanTitle =
@@ -801,7 +811,9 @@ export function EditorView() {
               audioFadeInSec: 0,
               audioFadeOutSec: 0,
             };
-            nextShots.push(shot);
+            nextShots.splice(insertCursor, 0, shot);
+            insertCursor += 1;
+            lastAddedShotId = shot.id;
           }
 
           // Persist incrementally so already-imported clips survive quota errors or cancel
@@ -810,7 +822,8 @@ export function EditorView() {
             { skipHistory: addedCount > 0 }
           );
           if (!saved) {
-            nextShots.pop();
+            insertCursor = Math.max(0, insertCursor - 1);
+            nextShots.splice(insertCursor, 1);
             quotaHit = true;
             break;
           }
@@ -833,7 +846,10 @@ export function EditorView() {
 
       if (addedCount > 0) {
         const reindexed = reindexShots(nextShots);
-        const lastAdded = reindexed[reindexed.length - 1];
+        const lastAdded =
+          (lastAddedShotId
+            ? reindexed.find((s) => s.id === lastAddedShotId)
+            : undefined) ?? reindexed[reindexed.length - 1];
         if (lastAdded) {
           setSelectedShotId(lastAdded.id);
           setSelectedTrackId(null);
@@ -1635,7 +1651,10 @@ export function EditorView() {
         onCreateProject={() => void handleCreateProject()}
         onRenameProject={(name) => void patchProject({ name })}
         onToggleAspectRatio={(ratio) => void patchProject({ aspectRatio: ratio })}
-        onUploadVideos={(files) => void handleUploadVideos(files)}
+        onUploadVideos={(
+          files: FileList,
+          insertMode?: "append" | "at-playhead"
+        ) => void handleUploadVideos(files, insertMode)}
         onOpenLibraryPicker={() => setLibraryModalOpen(true)}
         onOpenExport={() => {
           setIsPlaying(false);
@@ -1887,7 +1906,10 @@ export function EditorView() {
                 currentTimeSec={currentTimeSec}
                 isImporting={isImporting}
                 showAiTab={workspacePrefs.enabledToolTabs.aiAssist}
-                onUploadVideos={(files) => void handleUploadVideos(files)}
+                onUploadVideos={(
+          files: FileList,
+          insertMode?: "append" | "at-playhead"
+        ) => void handleUploadVideos(files, insertMode)}
                 onOpenLibraryPicker={() => setLibraryModalOpen(true)}
                 onSelectShotAndSeek={handleSelectShotAndSeek}
                 onDuplicateShot={handleDuplicateShot}
@@ -2010,7 +2032,10 @@ export function EditorView() {
                 audioAssetMap={audioAssetMap}
                 isImporting={isImporting}
                 onSelectShot={handleSelectShotAndSeek}
-                onUploadVideos={(files) => void handleUploadVideos(files)}
+                onUploadVideos={(
+          files: FileList,
+          insertMode?: "append" | "at-playhead"
+        ) => void handleUploadVideos(files, insertMode)}
                 onOpenLibraryPicker={() => setLibraryModalOpen(true)}
                 onReorderShot={handleReorderShot}
                 onDuplicateShot={handleDuplicateShot}
