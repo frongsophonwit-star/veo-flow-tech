@@ -76,6 +76,174 @@ export function reindexShots(shots: EditorShot[]): EditorShot[] {
 }
 
 /**
+ * Pure, bounds-safe helper to reorder a shot from `fromIndex` to `toIndex`,
+ * preserving all shot IDs/metadata and normalizing `order` indices.
+ */
+export function reorderShots(
+  shots: EditorShot[],
+  fromIndex: number,
+  toIndex: number
+): EditorShot[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= shots.length ||
+    toIndex >= shots.length
+  ) {
+    return reindexShots([...shots]);
+  }
+  const copy = [...shots];
+  const [moved] = copy.splice(fromIndex, 1);
+  copy.splice(toIndex, 0, moved);
+  return reindexShots(copy);
+}
+
+/**
+ * Resolves which clip covers `currentTimeSec` along the computed timeline.
+ * Clamps cleanly to first clip when time < 0 and last clip when time >= totalDuration.
+ */
+export function getClipAtTime(
+  shots: EditorShot[],
+  currentTimeSec: number
+): ComputedShotTiming | null {
+  const { items } = computeTimelineLayout(shots);
+  if (items.length === 0) return null;
+  const safeTime = Number.isFinite(currentTimeSec) ? Math.max(0, currentTimeSec) : 0;
+  const exact = items.find(
+    (it) => safeTime >= it.timelineStartSec && safeTime < it.timelineEndSec
+  );
+  if (exact) return exact;
+  return items[items.length - 1];
+}
+
+/**
+ * Single source of truth for shot trim clamping.
+ * Guarantees 0 <= trimStartSec < trimEndSec <= sourceDurationSec (min gap 0.2s).
+ */
+export function clampShotTrim(
+  shot: Pick<EditorShot, "durationSec" | "trimStartSec" | "trimEndSec">,
+  next?: { trimStartSec?: number; trimEndSec?: number }
+): { sourceDurationSec: number; trimStartSec: number; trimEndSec: number } {
+  const rawSource = Math.max(
+    0.2,
+    Number.isFinite(shot.durationSec) ? shot.durationSec : 0,
+    Number.isFinite(shot.trimEndSec) ? shot.trimEndSec : 0
+  );
+  const sourceDurationSec = Math.round(rawSource * 10) / 10;
+  const minGap = Math.min(0.2, sourceDurationSec);
+
+  let trimStartSec =
+    next?.trimStartSec !== undefined && Number.isFinite(next.trimStartSec)
+      ? next.trimStartSec
+      : Number.isFinite(shot.trimStartSec)
+        ? shot.trimStartSec
+        : 0;
+  let trimEndSec =
+    next?.trimEndSec !== undefined && Number.isFinite(next.trimEndSec)
+      ? next.trimEndSec
+      : Number.isFinite(shot.trimEndSec)
+        ? shot.trimEndSec
+        : sourceDurationSec;
+
+  trimStartSec = Math.max(0, Math.min(trimStartSec, sourceDurationSec - minGap));
+  trimEndSec = Math.max(
+    Math.min(sourceDurationSec, trimStartSec + minGap),
+    Math.min(trimEndSec, sourceDurationSec)
+  );
+  if (trimStartSec >= trimEndSec) {
+    trimStartSec = Math.max(0, trimEndSec - minGap);
+  }
+
+  return {
+    sourceDurationSec,
+    trimStartSec: Math.round(trimStartSec * 10) / 10,
+    trimEndSec: Math.round(trimEndSec * 10) / 10,
+  };
+}
+
+/**
+ * Splits the clip covering `timelineTimeSec` (or `fallbackShotId`) into two clips
+ * whose combined source duration equals the original trimmed clip.
+ * Falls back to midpoint if playhead is too close to the clip's start/end edges.
+ */
+export function splitShotAtTimelineTime(
+  shots: EditorShot[],
+  timelineTimeSec: number,
+  options?: { fallbackShotId?: string; createId?: () => string }
+): { nextShots: EditorShot[]; secondShotId: string } | null {
+  const { items } = computeTimelineLayout(shots);
+  if (items.length === 0) return null;
+
+  const target =
+    items.find(
+      (it) =>
+        timelineTimeSec >= it.timelineStartSec &&
+        timelineTimeSec < it.timelineEndSec
+    ) ??
+    (options?.fallbackShotId
+      ? items.find((it) => it.shot.id === options.fallbackShotId)
+      : undefined) ??
+    items[items.length - 1];
+
+  if (!target) return null;
+
+  const source = target.shot;
+  const clamped = clampShotTrim(source);
+  const trimmedLen = clamped.trimEndSec - clamped.trimStartSec;
+  if (trimmedLen < 0.4) return null;
+
+  const speed = getShotSpeed(source);
+  const localTimeline = Math.max(0, timelineTimeSec - target.timelineStartSec);
+  const candidate =
+    Math.round((clamped.trimStartSec + localTimeline * speed) * 10) / 10;
+  const midpoint =
+    Math.round(((clamped.trimStartSec + clamped.trimEndSec) / 2) * 10) / 10;
+
+  const splitPoint =
+    candidate >= clamped.trimStartSec + 0.2 &&
+    candidate <= clamped.trimEndSec - 0.2
+      ? candidate
+      : midpoint;
+
+  if (
+    splitPoint < clamped.trimStartSec + 0.2 ||
+    splitPoint > clamped.trimEndSec - 0.2
+  ) {
+    return null;
+  }
+
+  const secondShotId = options?.createId
+    ? options.createId()
+    : `${source.id}-part2-${Date.now()}`;
+
+  const firstPart: EditorShot = {
+    ...source,
+    durationSec: clamped.sourceDurationSec,
+    title: `${source.title} (ส่วนที่ 1)`,
+    trimStartSec: clamped.trimStartSec,
+    trimEndSec: splitPoint,
+  };
+  const secondPart: EditorShot = {
+    ...source,
+    id: secondShotId,
+    durationSec: clamped.sourceDurationSec,
+    title: `${source.title} (ส่วนที่ 2)`,
+    trimStartSec: splitPoint,
+    trimEndSec: clamped.trimEndSec,
+  };
+
+  const ordered = items.map((it) => it.shot);
+  const nextShots = [...ordered];
+  nextShots.splice(target.index, 1, firstPart, secondPart);
+
+  return {
+    nextShots: reindexShots(nextShots),
+    secondShotId,
+  };
+}
+
+/**
  * Releases mobile/desktop hardware video decoders immediately.
  */
 function releaseVideoElement(video: HTMLVideoElement): void {

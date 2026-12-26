@@ -14,6 +14,7 @@ import {
   getShotAudioFadeOut,
   getShotTransitionDuration,
   getShotTransitionOut,
+  mapTransitionToFfmpegXfade,
 } from "./effects";
 import { renderTextOverlayToPngBytes } from "./text-overlay-canvas";
 import {
@@ -386,27 +387,33 @@ class LocalVideoRenderEngine {
         // Fade-in from black if previous shot faded out to black
         if (i > 0) {
           const prevShot = timelineItems[i - 1].shot;
-          if (getShotTransitionOut(prevShot) === "fade-black") {
+          const prevTrans = getShotTransitionOut(prevShot);
+          if (prevTrans === "fade-black" || prevTrans === "flash-white") {
             const fadeInDur = Math.min(
               getShotTransitionDuration(prevShot),
               outDur * 0.45
             );
             if (fadeInDur >= 0.1) {
-              postFilters.push(`fade=t=in:st=0:d=${fadeInDur.toFixed(3)}`);
+              const colorArg = prevTrans === "flash-white" ? ":c=white" : "";
+              postFilters.push(
+                `fade=t=in:st=0:d=${fadeInDur.toFixed(3)}${colorArg}`
+              );
             }
           }
         }
 
-        // Fade-out to black if this shot uses fade-black
-        if (getShotTransitionOut(shot) === "fade-black") {
+        // Fade-out to black or white if this shot uses fade-black / flash-white
+        const curTrans = getShotTransitionOut(shot);
+        if (curTrans === "fade-black" || curTrans === "flash-white") {
           const fadeOutDur = Math.min(
             getShotTransitionDuration(shot),
             outDur * 0.45
           );
           if (fadeOutDur >= 0.1) {
             const fadeStart = Math.max(0, outDur - fadeOutDur);
+            const colorArg = curTrans === "flash-white" ? ":c=white" : "";
             postFilters.push(
-              `fade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeOutDur.toFixed(3)}`
+              `fade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeOutDur.toFixed(3)}${colorArg}`
             );
           }
         }
@@ -654,8 +661,7 @@ class LocalVideoRenderEngine {
 
       if (segmentFiles.length > 1) {
         const hasXfadeTransition = timelineItems.slice(0, -1).some((it) => {
-          const t = getShotTransitionOut(it.shot);
-          return t === "dissolve" || t === "slide-left";
+          return mapTransitionToFfmpegXfade(getShotTransitionOut(it.shot)) !== null;
         });
 
         let xfadeSucceeded = false;
@@ -681,7 +687,8 @@ class LocalVideoRenderEngine {
             const durB = timelineItems[i + 1].effectiveDurationSec;
             const transType = getShotTransitionOut(shotA);
 
-            const isXfade = transType === "dissolve" || transType === "slide-left";
+            const mappedXfade = mapTransitionToFfmpegXfade(transType);
+            const isXfade = mappedXfade !== null;
             const requestedDur = isXfade ? getShotTransitionDuration(shotA) : 0.04;
             const maxSafeDur = Math.min(durA, durB) * 0.39;
             const d = isXfade
@@ -690,10 +697,7 @@ class LocalVideoRenderEngine {
 
             const effectiveOverlap = d >= 0.04 ? d : 0.02;
             const offset = Math.max(0.05, accumulatedDur - effectiveOverlap);
-            const ffTrans =
-              transType === "slide-left"
-                ? "slideleft"
-                : "fade";
+            const ffTrans = mappedXfade ?? "fade";
 
             const nextV = i === segmentFiles.length - 2 ? "[vxf]" : `[vx${i}]`;
             const nextA = i === segmentFiles.length - 2 ? "[axf]" : `[ax${i}]`;

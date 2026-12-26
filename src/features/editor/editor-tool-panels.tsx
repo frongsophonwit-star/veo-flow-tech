@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { createAudioAsset } from "@/lib/db/database";
 import {
+  clampShotTrim,
   formatDurationShort,
   getShotEffectiveDuration,
   getShotSpeed,
@@ -74,12 +75,16 @@ export function TrimSpeedPanel({
   selectedShot,
   shotIndex,
   includeTransition = false,
+  shotTimelineStartSec,
+  onSeekPreview,
   onUpdateShot,
   onSplitShot,
 }: {
   selectedShot: EditorShot | null;
   shotIndex: number;
   includeTransition?: boolean;
+  shotTimelineStartSec?: number;
+  onSeekPreview?: (timelineTimeSec: number) => void;
   onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
   onSplitShot?: (shotId: string) => void;
 }) {
@@ -89,24 +94,47 @@ export function TrimSpeedPanel({
     );
   }
 
-  const effectiveDur = getShotEffectiveDuration(selectedShot);
+  // Single source of truth so ต้นฉบับ and จุดสิ้นสุด never disagree (e.g., 6.0 วิ vs 6.2 วิ)
+  const { sourceDurationSec, trimStartSec, trimEndSec } =
+    clampShotTrim(selectedShot);
+  const effectiveDur = getShotEffectiveDuration({
+    ...selectedShot,
+    durationSec: sourceDurationSec,
+    trimStartSec,
+    trimEndSec,
+  });
   const currentSpeed = getShotSpeed(selectedShot);
 
   const clampTrimStart = (val: number) => {
-    const maxStart = Math.max(0, selectedShot.trimEndSec - 0.2);
-    const next = Math.round(Math.max(0, Math.min(val, maxStart)) * 10) / 10;
-    onUpdateShot(selectedShot.id, { trimStartSec: next });
+    const clamped = clampShotTrim(selectedShot, { trimStartSec: val });
+    onUpdateShot(selectedShot.id, {
+      durationSec: clamped.sourceDurationSec,
+      trimStartSec: clamped.trimStartSec,
+      trimEndSec: clamped.trimEndSec,
+    });
+    // Live-seek preview to exact start frame of the trimmed clip
+    if (onSeekPreview && shotTimelineStartSec !== undefined) {
+      onSeekPreview(shotTimelineStartSec);
+    }
   };
 
   const clampTrimEnd = (val: number) => {
-    const minEnd = Math.min(
-      selectedShot.durationSec,
-      selectedShot.trimStartSec + 0.2
-    );
-    const next =
-      Math.round(Math.max(minEnd, Math.min(val, selectedShot.durationSec)) * 10) /
-      10;
-    onUpdateShot(selectedShot.id, { trimEndSec: next });
+    const clamped = clampShotTrim(selectedShot, { trimEndSec: val });
+    onUpdateShot(selectedShot.id, {
+      durationSec: clamped.sourceDurationSec,
+      trimStartSec: clamped.trimStartSec,
+      trimEndSec: clamped.trimEndSec,
+    });
+    // Live-seek preview to exact end frame of the trimmed clip
+    if (onSeekPreview && shotTimelineStartSec !== undefined) {
+      const nextEffDur = Math.max(
+        0.1,
+        (clamped.trimEndSec - clamped.trimStartSec) / currentSpeed
+      );
+      onSeekPreview(
+        Math.max(shotTimelineStartSec, shotTimelineStartSec + nextEffDur - 0.05)
+      );
+    }
   };
 
   return (
@@ -155,7 +183,7 @@ export function TrimSpeedPanel({
             ตัดหัว-ท้ายคลิป (Trim)
           </span>
           <span className="text-[11px] font-mono text-slate-400">
-            ต้นฉบับ {selectedShot.durationSec.toFixed(1)} วิ
+            ต้นฉบับ {sourceDurationSec.toFixed(1)} วิ
           </span>
         </div>
 
@@ -167,8 +195,8 @@ export function TrimSpeedPanel({
                 type="number"
                 step={0.1}
                 min={0}
-                max={Math.max(0, selectedShot.trimEndSec - 0.1)}
-                value={Number(selectedShot.trimStartSec.toFixed(1))}
+                max={Math.max(0, trimEndSec - 0.2)}
+                value={Number(trimStartSec.toFixed(1))}
                 onChange={(e) => clampTrimStart(parseFloat(e.target.value) || 0)}
                 className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
               />
@@ -178,9 +206,9 @@ export function TrimSpeedPanel({
           <input
             type="range"
             min={0}
-            max={Math.max(0.1, selectedShot.durationSec)}
+            max={Math.max(0.2, sourceDurationSec)}
             step={0.1}
-            value={selectedShot.trimStartSec}
+            value={trimStartSec}
             onChange={(e) => clampTrimStart(parseFloat(e.target.value))}
             className="w-full accent-blue-500"
           />
@@ -193,16 +221,11 @@ export function TrimSpeedPanel({
               <input
                 type="number"
                 step={0.1}
-                min={Math.min(
-                  selectedShot.durationSec,
-                  selectedShot.trimStartSec + 0.1
-                )}
-                max={selectedShot.durationSec}
-                value={Number(selectedShot.trimEndSec.toFixed(1))}
+                min={Math.min(sourceDurationSec, trimStartSec + 0.2)}
+                max={sourceDurationSec}
+                value={Number(trimEndSec.toFixed(1))}
                 onChange={(e) =>
-                  clampTrimEnd(
-                    parseFloat(e.target.value) || selectedShot.durationSec
-                  )
+                  clampTrimEnd(parseFloat(e.target.value) || sourceDurationSec)
                 }
                 className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
               />
@@ -212,9 +235,9 @@ export function TrimSpeedPanel({
           <input
             type="range"
             min={0}
-            max={Math.max(0.1, selectedShot.durationSec)}
+            max={Math.max(0.2, sourceDurationSec)}
             step={0.1}
-            value={selectedShot.trimEndSec}
+            value={trimEndSec}
             onChange={(e) => clampTrimEnd(parseFloat(e.target.value))}
             className="w-full accent-blue-500"
           />
@@ -1207,6 +1230,7 @@ export function BgmSfxPanel({
   audioAssets,
   bgmTracks,
   currentTimeSec = 0,
+  focusedTrackId = null,
   autoDucking = false,
   duckingLevel = 0.25,
   onUpdateAutoDucking,
@@ -1217,6 +1241,7 @@ export function BgmSfxPanel({
   audioAssets: AudioAsset[];
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
+  focusedTrackId?: string | null;
   autoDucking?: boolean;
   duckingLevel?: number;
   onUpdateAutoDucking?: (patch: {
@@ -1231,6 +1256,15 @@ export function BgmSfxPanel({
     () => new Map(audioAssets.map((a) => [a.id, a])),
     [audioAssets]
   );
+
+  // Scroll focused audio track into view when tapped directly from Mobile Timeline
+  React.useEffect(() => {
+    if (!focusedTrackId) return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-bgm-track-id="${focusedTrackId}"]`
+    );
+    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [focusedTrackId]);
 
   return (
     <div className="space-y-4">
@@ -1304,10 +1338,17 @@ export function BgmSfxPanel({
           <div className="space-y-2">
             {bgmTracks.map((track) => {
               const asset = audioMap.get(track.audioAssetId);
+              const isFocused = focusedTrackId === track.id;
               return (
                 <div
                   key={track.id}
-                  className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-2"
+                  data-bgm-track-id={track.id}
+                  className={cn(
+                    "rounded-lg border p-2.5 space-y-2 transition-colors",
+                    isFocused
+                      ? "border-emerald-400 bg-emerald-950/35 ring-1 ring-emerald-400/60"
+                      : "border-slate-800 bg-slate-950/60"
+                  )}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">

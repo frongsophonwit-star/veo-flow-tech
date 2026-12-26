@@ -36,13 +36,16 @@ import { NAV_ITEMS } from "@/components/layout/nav-items";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useLanguage } from "@/lib/i18n/language-context";
 import {
+  computeTimelineLayout,
   formatDurationShort,
   getShotEffectiveDuration,
   getShotSpeed,
 } from "@/lib/video/media-helpers";
 import {
   getShotFilterPreset,
+  getShotTransitionDuration,
   getShotTransitionOut,
+  getTransitionLabelTh,
 } from "@/lib/video/effects";
 import type {
   AudioAsset,
@@ -61,6 +64,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PreviewPlayer } from "./preview-player";
+import { MobileTimeline } from "./mobile-timeline";
 import { LayoutCustomizerPopover } from "./layout-customizer-popover";
 import { AiAssistPanel } from "./ai-assist-panel";
 import type { EditAssistPlan } from "@/lib/ai/editor-ai-schemas";
@@ -139,6 +143,8 @@ interface MobileEditorShellProps {
   onReorderShot: (fromIndex: number, toIndex: number) => void;
   onDuplicateShot: (shotId: string) => void;
   onSplitShot: (shotId: string) => void;
+  onSplitAtPlayhead?: () => void;
+  onOpenSeamTransition?: (seamIndex: number) => void;
   onDeleteShot: (shotId: string) => void;
   onAddBgmTrack: (audioAsset: AudioAsset, options?: AddAudioTrackOptions) => void;
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
@@ -241,6 +247,8 @@ export function MobileEditorShell({
   onReorderShot,
   onDuplicateShot,
   onSplitShot,
+  onSplitAtPlayhead,
+  onOpenSeamTransition,
   onDeleteShot,
   onAddBgmTrack,
   onUpdateBgmTrack,
@@ -260,7 +268,26 @@ export function MobileEditorShell({
   const [activeSheet, setActiveSheet] = React.useState<MobileDockTool | null>(
     null
   );
+  const [focusedBgmTrackId, setFocusedBgmTrackId] = React.useState<
+    string | null
+  >(null);
+  const [mobileTrackView, setMobileTrackView] = React.useState<
+    "cards" | "timeline"
+  >(workspacePrefs.uiMode === "pro" ? "timeline" : "cards");
   const [dockSubmenu, setDockSubmenu] = React.useState<"root" | "audio">("root");
+
+  // Sync mobile track view whenever user switches โหมดเรียบง่าย <-> โหมดโปร
+  React.useEffect(() => {
+    setMobileTrackView(workspacePrefs.uiMode === "pro" ? "timeline" : "cards");
+  }, [workspacePrefs.uiMode]);
+
+  const selectedShotTimelineStartSec = React.useMemo(() => {
+    if (!selectedShotId) return 0;
+    const { items } = computeTimelineLayout(sortedShots);
+    return (
+      items.find((it) => it.shot.id === selectedShotId)?.timelineStartSec ?? 0
+    );
+  }, [sortedShots, selectedShotId]);
   const [dockToast, setDockToast] = React.useState<string | null>(null);
   const dockToastTimerRef = React.useRef<number | null>(null);
 
@@ -308,6 +335,157 @@ export function MobileEditorShell({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const shotStripRef = React.useRef<HTMLDivElement | null>(null);
   const bgmStripRef = React.useRef<HTMLButtonElement | null>(null);
+
+  // Touch / Pointer Long-Press Drag-to-Reorder State (250ms hold, >8px cancels for normal scroll)
+  const [draggingShotId, setDraggingShotId] = React.useState<string | null>(
+    null
+  );
+  const [dragOriginIdx, setDragOriginIdx] = React.useState<number | null>(null);
+  const [dragTargetIdx, setDragTargetIdx] = React.useState<number | null>(null);
+  const longPressTimerRef = React.useRef<number | null>(null);
+  const pointerStartRef = React.useRef<{
+    x: number;
+    y: number;
+    pointerId: number;
+    shotId: string;
+    index: number;
+    targetEl: HTMLElement | null;
+  } | null>(null);
+  const suppressClickRef = React.useRef(false);
+
+  const clearLongPressTimer = React.useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      clearLongPressTimer();
+    };
+  }, [clearLongPressTimer]);
+
+  const handleShotPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    shotId: string,
+    idx: number
+  ) => {
+    if (sortedShots.length <= 1) return;
+    clearLongPressTimer();
+    const targetEl = e.currentTarget;
+    pointerStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      pointerId: e.pointerId,
+      shotId,
+      index: idx,
+      targetEl,
+    };
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (!pointerStartRef.current) return;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try {
+          navigator.vibrate(20);
+        } catch {
+          // Ignore vibration permission errors
+        }
+      }
+      suppressClickRef.current = true;
+      setDraggingShotId(shotId);
+      setDragOriginIdx(idx);
+      setDragTargetIdx(idx);
+      onSelectShot(shotId);
+      try {
+        targetEl.setPointerCapture(pointerStartRef.current.pointerId);
+      } catch {
+        // Ignore if pointer capture unsupported
+      }
+    }, 250);
+  };
+
+  const handleShotPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const start = pointerStartRef.current;
+    if (!start) return;
+
+    if (draggingShotId === null) {
+      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      if (dist > 8) {
+        // User is swiping horizontally to scroll — cancel long-press immediately
+        clearLongPressTimer();
+        pointerStartRef.current = null;
+      }
+      return;
+    }
+
+    e.preventDefault();
+    const strip = shotStripRef.current;
+    if (!strip) return;
+
+    // Gentle auto-scroll near edges while dragging
+    const stripRect = strip.getBoundingClientRect();
+    if (e.clientX < stripRect.left + 36) {
+      strip.scrollLeft -= 12;
+    } else if (e.clientX > stripRect.right - 36) {
+      strip.scrollLeft += 12;
+    }
+
+    // Find which clip card center the finger is currently over
+    const cardEls = strip.querySelectorAll<HTMLElement>("[data-shot-index]");
+    let closestIdx = dragTargetIdx ?? start.index;
+    let closestDist = Infinity;
+    cardEls.forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const d = Math.abs(e.clientX - centerX);
+      const cardIdx = Number(el.dataset.shotIndex);
+      if (!Number.isNaN(cardIdx) && d < closestDist) {
+        closestDist = d;
+        closestIdx = cardIdx;
+      }
+    });
+    if (closestIdx !== dragTargetIdx) {
+      setDragTargetIdx(closestIdx);
+    }
+  };
+
+  const finishShotDrag = (commit: boolean) => {
+    clearLongPressTimer();
+    const origin = dragOriginIdx;
+    const target = dragTargetIdx;
+    const wasDragging = draggingShotId !== null;
+
+    if (pointerStartRef.current?.targetEl) {
+      try {
+        pointerStartRef.current.targetEl.releasePointerCapture(
+          pointerStartRef.current.pointerId
+        );
+      } catch {
+        // Ignore
+      }
+    }
+    pointerStartRef.current = null;
+    setDraggingShotId(null);
+    setDragOriginIdx(null);
+    setDragTargetIdx(null);
+
+    if (wasDragging) {
+      if (commit && origin !== null && target !== null && origin !== target) {
+        onReorderShot(origin, target);
+        showDockToast("สลับลำดับฉากเรียบร้อย");
+      }
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    }
+  };
+
+  const handleQuickReorder = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= sortedShots.length) return;
+    onReorderShot(fromIdx, toIdx);
+    showDockToast("สลับลำดับฉากเรียบร้อย");
+  };
 
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
   const mediaStreamRef = React.useRef<MediaStream | null>(null);
@@ -647,63 +825,152 @@ export function MobileEditorShell({
         </div>
       )}
 
-      {/* 3. Horizontal Thumb-Friendly Shot Strip */}
+      {/* 3. Mobile Track Area: Compact Toggle (การ์ด | ไทม์ไลน์) + Multi-Track Pro Timeline OR Reorderable Cards */}
       <section className="px-3 pt-3 space-y-2.5 flex-1">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-300">
-            แทร็กวิดีโอ ({sortedShots.length} ช็อต)
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-slate-300 shrink-0">
+              แทร็กวิดีโอ ({sortedShots.length})
+            </span>
+            {/* 1-Tap View Mode Toggle: การ์ด | ไทม์ไลน์ */}
+            <div
+              role="tablist"
+              aria-label="มุมมองแทร็กวิดีโอ"
+              className="inline-flex rounded-lg border border-slate-800 bg-slate-900/90 p-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTrackView === "cards"}
+                onClick={() => setMobileTrackView("cards")}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer",
+                  mobileTrackView === "cards"
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                )}
+              >
+                การ์ด
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTrackView === "timeline"}
+                onClick={() => setMobileTrackView("timeline")}
+                className={cn(
+                  "px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer",
+                  mobileTrackView === "timeline"
+                    ? "bg-blue-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                )}
+              >
+                ไทม์ไลน์
+              </button>
+            </div>
+            {draggingShotId && (
+              <p className="text-[11px] text-cyan-300 animate-pulse truncate">
+                ลากซ้าย-ขวาแล้วปล่อยนิ้ว
+              </p>
+            )}
+          </div>
           {selectedShot && (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 disabled={selectedShotIndex <= 0}
                 onClick={() =>
-                  onReorderShot(selectedShotIndex, selectedShotIndex - 1)
+                  handleQuickReorder(selectedShotIndex, selectedShotIndex - 1)
                 }
-                aria-label="เลื่อนช็อตไปทางซ้าย"
-                className="h-8 w-8 rounded-md border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-300 disabled:opacity-35 cursor-pointer"
+                aria-label="ย้ายซ้าย"
+                title="ย้ายซ้าย"
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-200 active:bg-slate-800 disabled:opacity-35 cursor-pointer"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
+                <ArrowLeft className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 disabled={selectedShotIndex >= sortedShots.length - 1}
                 onClick={() =>
-                  onReorderShot(selectedShotIndex, selectedShotIndex + 1)
+                  handleQuickReorder(selectedShotIndex, selectedShotIndex + 1)
                 }
-                aria-label="เลื่อนช็อตไปทางขวา"
-                className="h-8 w-8 rounded-md border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-300 disabled:opacity-35 cursor-pointer"
+                aria-label="ย้ายขวา"
+                title="ย้ายขวา"
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-200 active:bg-slate-800 disabled:opacity-35 cursor-pointer"
               >
-                <ArrowRight className="h-3.5 w-3.5" />
+                <ArrowRight className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => onDuplicateShot(selectedShot.id)}
                 aria-label="ทำซ้ำช็อต"
-                className="h-8 w-8 rounded-md border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-300 cursor-pointer"
+                title="ทำซ้ำช็อต"
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-slate-800 bg-slate-900 flex items-center justify-center text-slate-300 active:bg-slate-800 cursor-pointer"
               >
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => onDeleteShot(selectedShot.id)}
                 aria-label="ลบช็อตที่เลือก"
-                className="h-8 w-8 rounded-md border border-slate-800 bg-slate-900 flex items-center justify-center text-rose-400 cursor-pointer"
+                title="ลบช็อตที่เลือก"
+                className="min-h-[44px] min-w-[44px] rounded-lg border border-slate-800 bg-slate-900 flex items-center justify-center text-rose-400 active:bg-slate-800 cursor-pointer"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-4 w-4" />
               </button>
             </div>
           )}
         </div>
 
-        {/* Scrollable horizontal track of shot cards + "+ เพิ่มคลิป" */}
+        {/* Pro Mode / Timeline View: Real Multi-Track Touch Timeline */}
+        {mobileTrackView === "timeline" ? (
+          <MobileTimeline
+            project={project}
+            sortedShots={sortedShots}
+            selectedShotId={selectedShotId}
+            audioAssetMap={audioAssetMap}
+            currentTimeSec={currentTimeSec}
+            highlightedItemId={highlightedItemId}
+            onSeekTime={onTimeChange}
+            onSelectShotAndSeek={onSelectShotAndSeek}
+            onSplitAtPlayhead={() => {
+              if (onSplitAtPlayhead) {
+                onSplitAtPlayhead();
+              } else if (selectedShot) {
+                onSplitShot(selectedShot.id);
+              }
+            }}
+            onAddClipClick={() => setAddClipSheetOpen(true)}
+            onSelectTextShot={(shotId) => {
+              onSelectShotAndSeek(shotId);
+              setActiveSheet("text");
+            }}
+            onSelectVoiceShot={(shotId) => {
+              onSelectShotAndSeek(shotId);
+              setActiveSheet("audio");
+            }}
+            onSelectBgmTrack={(track) => {
+              setFocusedBgmTrackId(track.id);
+              setActiveSheet("bgm");
+            }}
+            onOpenSeamTransition={onOpenSeamTransition}
+          />
+        ) : (
+        /* Easy Mode / Cards View: Scrollable horizontal track of shot cards + "+ เพิ่มคลิป" */
         <div
           ref={shotStripRef}
-          className="flex items-stretch gap-2.5 overflow-x-auto pb-2 snap-x"
+          className={cn(
+            "flex items-stretch gap-2.5 overflow-x-auto pb-2 select-none",
+            draggingShotId ? "touch-none" : "snap-x touch-pan-x"
+          )}
+          style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
         >
           {sortedShots.map((shot, idx) => {
             const isSelected = shot.id === selectedShotId;
+            const isDragging = draggingShotId === shot.id;
+            const isDropTarget =
+              draggingShotId !== null &&
+              dragTargetIdx === idx &&
+              dragOriginIdx !== idx;
             const isHighlighted =
               highlightedItemId === shot.id ||
               highlightedItemId === `a1-${shot.id}`;
@@ -711,34 +978,52 @@ export function MobileEditorShell({
             const speed = getShotSpeed(shot);
             const hasFilter = getShotFilterPreset(shot) !== "none";
             const hasTrans = getShotTransitionOut(shot) !== "none";
+            const transType = getShotTransitionOut(shot);
+            const transDur = getShotTransitionDuration(shot);
             const hasText = Boolean(shot.textOverlay?.text?.trim());
             const hasVoice = Boolean(shot.voiceAssetId);
 
             return (
+              <React.Fragment key={shot.id}>
               <button
-                key={shot.id}
                 data-shot-id={shot.id}
+                data-shot-index={idx}
                 type="button"
-                onClick={() => onSelectShotAndSeek(shot.id)}
+                draggable={false}
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => handleShotPointerDown(e, shot.id, idx)}
+                onPointerMove={handleShotPointerMove}
+                onPointerUp={() => finishShotDrag(true)}
+                onPointerCancel={() => finishShotDrag(false)}
+                onClick={() => {
+                  if (suppressClickRef.current) return;
+                  onSelectShotAndSeek(shot.id);
+                }}
+                style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
                 className={cn(
-                  "snap-start shrink-0 w-32 rounded-xl border bg-slate-900/90 overflow-hidden text-left transition-all cursor-pointer flex flex-col",
-                  isHighlighted
-                    ? "border-cyan-300 ring-2 ring-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.65)] animate-pulse"
-                    : isSelected
-                      ? "border-blue-500 ring-2 ring-blue-500/35"
-                      : "border-slate-800"
+                  "snap-start shrink-0 w-32 rounded-xl border bg-slate-900/90 overflow-hidden text-left transition-all cursor-pointer flex flex-col select-none",
+                  isDragging
+                    ? "scale-105 border-cyan-400 ring-2 ring-cyan-400 shadow-[0_8px_24px_rgba(34,211,238,0.45)] z-10 opacity-95"
+                    : isDropTarget
+                      ? "border-blue-400 ring-2 ring-blue-400/80 bg-blue-950/40"
+                      : isHighlighted
+                        ? "border-cyan-300 ring-2 ring-cyan-300 shadow-[0_0_16px_rgba(34,211,238,0.65)] animate-pulse"
+                        : isSelected
+                          ? "border-blue-500 ring-2 ring-blue-500/35"
+                          : "border-slate-800"
                 )}
               >
-                <div className="relative h-18 bg-[#050811] flex items-center justify-center overflow-hidden">
+                <div className="relative h-18 bg-[#050811] flex items-center justify-center overflow-hidden pointer-events-none select-none">
                   {shot.thumbnailDataUrl ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={shot.thumbnailDataUrl}
                       alt={shot.title}
-                      className="w-full h-full object-cover"
+                      draggable={false}
+                      className="w-full h-full object-cover pointer-events-none select-none"
                     />
                   ) : (
-                    <Film className="h-5 w-5 text-slate-600" />
+                    <Film className="h-5 w-5 text-slate-600 pointer-events-none" />
                   )}
                   <span className="absolute top-1 left-1 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-bold text-white">
                     #{idx + 1}
@@ -773,6 +1058,41 @@ export function MobileEditorShell({
                   </div>
                 </div>
               </button>
+
+              {/* Clickable Seam Transition Connector between Card #idx and #(idx+1) */}
+              {onOpenSeamTransition && idx < sortedShots.length - 1 && (
+                <button
+                  type="button"
+                  aria-label={
+                    hasTrans
+                      ? `ฉากเชื่อม #${idx + 1}→#${idx + 2}: ${getTransitionLabelTh(transType)} · ${transDur.toFixed(1)} วิ`
+                      : `ฉากเชื่อม #${idx + 1}→#${idx + 2}: ตัดฉับ`
+                  }
+                  title={
+                    hasTrans
+                      ? `${getTransitionLabelTh(transType)} · ${transDur.toFixed(1)} วิ`
+                      : "ตัดฉับ (แตะเพื่อเพิ่มทรานซิชัน)"
+                  }
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSeamTransition(idx);
+                  }}
+                  className="shrink-0 self-center -mx-2 z-20 min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer"
+                >
+                  <span
+                    className={cn(
+                      "h-7 w-7 rounded-lg border flex items-center justify-center text-xs font-bold shadow-md transition-transform active:scale-95",
+                      hasTrans
+                        ? "border-cyan-300 bg-cyan-500 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.65)]"
+                        : "border-slate-600 bg-[#0C1222] text-slate-300"
+                    )}
+                  >
+                    {hasTrans ? "⋈" : "|"}
+                  </span>
+                </button>
+              )}
+              </React.Fragment>
             );
           })}
 
@@ -791,6 +1111,7 @@ export function MobileEditorShell({
             </span>
           </button>
         </div>
+        )}
 
         {/* Compact BGM / SFX Indicator Strip */}
         <button
@@ -869,8 +1190,16 @@ export function MobileEditorShell({
                 <TrimSpeedPanel
                   selectedShot={selectedShot}
                   shotIndex={selectedShotIndex}
+                  shotTimelineStartSec={selectedShotTimelineStartSec}
+                  onSeekPreview={onTimeChange}
                   onUpdateShot={onUpdateShot}
-                  onSplitShot={onSplitShot}
+                  onSplitShot={(shotId) => {
+                    if (onSplitAtPlayhead) {
+                      onSplitAtPlayhead();
+                    } else {
+                      onSplitShot(shotId);
+                    }
+                  }}
                 />
               )}
               {activeSheet === "audio" && (
@@ -904,6 +1233,7 @@ export function MobileEditorShell({
                   audioAssets={audioAssets}
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
+                  focusedTrackId={focusedBgmTrackId}
                   autoDucking={Boolean(project.autoDucking)}
                   duckingLevel={project.duckingLevel ?? 0.25}
                   onUpdateAutoDucking={onUpdateAutoDucking}

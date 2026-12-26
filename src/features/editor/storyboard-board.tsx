@@ -182,7 +182,8 @@ export function StoryboardBoard({
                     <img
                       src={shot.thumbnailDataUrl}
                       alt={shot.title}
-                      className="w-full h-full object-cover"
+                      draggable={false}
+                      className="w-full h-full object-cover pointer-events-none select-none"
                     />
                   ) : (
                     <Film className="h-7 w-7 text-slate-600" />

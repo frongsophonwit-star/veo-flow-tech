@@ -666,9 +666,12 @@ export function PreviewPlayer({
 
   const isPortrait = (ratio: EditorAspectRatio) => ratio === "9:16";
 
-  // Live visual transition style (opacity / slide-left)
-  const videoVisualStyle = React.useMemo<React.CSSProperties>(() => {
-    if (!activeItem) return {};
+  // Live visual transition style (fade-black, flash-white, crossfade, slide-left/right, zoom-in)
+  const { videoVisualStyle, flashWhiteOpacity } = React.useMemo<{
+    videoVisualStyle: React.CSSProperties;
+    flashWhiteOpacity: number;
+  }>(() => {
+    if (!activeItem) return { videoVisualStyle: {}, flashWhiteOpacity: 0 };
     const shot = activeItem.shot;
     const cssFilter = buildCssFilter(shot);
     const localTime = Math.max(0, currentTimeSec - activeItem.timelineStartSec);
@@ -676,18 +679,30 @@ export function PreviewPlayer({
 
     let opacity = hideVideoTrack ? 0 : 1;
     let translateXPercent = 0;
+    let scaleVal = 1;
+    let whiteFlash = 0;
 
-    if (
-      !hideVideoTrack &&
-      previousItem &&
-      getShotTransitionOut(previousItem.shot) === "fade-black"
-    ) {
+    if (!hideVideoTrack && previousItem) {
+      const prevTrans = getShotTransitionOut(previousItem.shot);
       const inDur = Math.min(
         getShotTransitionDuration(previousItem.shot),
         dur * 0.45
       );
       if (inDur > 0 && localTime < inDur) {
-        opacity = Math.min(opacity, Math.max(0, localTime / inDur));
+        const inProgress = Math.max(0, Math.min(1, localTime / inDur));
+        if (prevTrans === "fade-black") {
+          opacity = Math.min(opacity, inProgress);
+        } else if (prevTrans === "flash-white") {
+          whiteFlash = Math.max(whiteFlash, (1 - inProgress) * 0.92);
+        } else if (prevTrans === "crossfade") {
+          opacity = Math.min(opacity, 0.2 + inProgress * 0.8);
+        } else if (prevTrans === "slide-left") {
+          translateXPercent = (1 - inProgress) * 100;
+        } else if (prevTrans === "slide-right") {
+          translateXPercent = -(1 - inProgress) * 100;
+        } else if (prevTrans === "zoom-in") {
+          scaleVal = 1.25 - inProgress * 0.25;
+        }
       }
     }
 
@@ -699,22 +714,38 @@ export function PreviewPlayer({
         const progress = 1 - remaining / outDur;
         if (transOut === "fade-black") {
           opacity = Math.min(opacity, Math.max(0, 1 - progress));
-        } else if (transOut === "dissolve") {
+        } else if (transOut === "flash-white") {
+          whiteFlash = Math.max(whiteFlash, progress * 0.92);
+        } else if (transOut === "crossfade") {
           opacity = Math.min(opacity, Math.max(0.15, 1 - progress * 0.85));
         } else if (transOut === "slide-left") {
           translateXPercent = -progress * 100;
           opacity = Math.min(opacity, Math.max(0.4, 1 - progress * 0.5));
+        } else if (transOut === "slide-right") {
+          translateXPercent = progress * 100;
+          opacity = Math.min(opacity, Math.max(0.4, 1 - progress * 0.5));
+        } else if (transOut === "zoom-in") {
+          scaleVal = 1 + progress * 0.35;
+          opacity = Math.min(opacity, Math.max(0.25, 1 - progress * 0.75));
         }
       }
     }
 
+    const transforms: string[] = [];
+    if (translateXPercent !== 0) {
+      transforms.push(`translateX(${translateXPercent.toFixed(1)}%)`);
+    }
+    if (Math.abs(scaleVal - 1) > 0.005) {
+      transforms.push(`scale(${scaleVal.toFixed(3)})`);
+    }
+
     return {
-      filter: cssFilter !== "none" ? cssFilter : undefined,
-      opacity,
-      transform:
-        translateXPercent !== 0
-          ? `translateX(${translateXPercent.toFixed(1)}%)`
-          : undefined,
+      videoVisualStyle: {
+        filter: cssFilter !== "none" ? cssFilter : undefined,
+        opacity,
+        transform: transforms.length > 0 ? transforms.join(" ") : undefined,
+      },
+      flashWhiteOpacity: whiteFlash,
     };
   }, [activeItem, previousItem, currentTimeSec, hideVideoTrack]);
 
@@ -767,6 +798,13 @@ export function PreviewPlayer({
           isImageShot && "hidden"
         )}
       />
+      {flashWhiteOpacity > 0.01 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-white z-[5]"
+          style={{ opacity: flashWhiteOpacity }}
+        />
+      )}
     </>
   );
 

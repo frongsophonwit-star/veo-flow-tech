@@ -216,8 +216,12 @@ export type ShotFilterPreset =
 export type ShotTransitionType =
   | "none"
   | "fade-black"
+  | "crossfade"
   | "dissolve"
-  | "slide-left";
+  | "slide-left"
+  | "slide-right"
+  | "zoom-in"
+  | "flash-white";
 
 export type TextOverlayPosition = "top" | "center" | "bottom";
 export type TextOverlayFontSize = "sm" | "md" | "lg";

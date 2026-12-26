@@ -8,8 +8,18 @@ import {
 } from "@/features/editor/editor-tool-panels";
 import { MobileEditorShell } from "@/features/editor/mobile-editor-shell";
 import { DEFAULT_AUDIO_MIXER_STATE } from "@/lib/audio/mixer-state";
+import {
+  applyTransitionToAllSeams,
+  updateSeamTransition,
+} from "@/lib/video/effects";
 import { EASY_WORKSPACE_PREFS } from "@/hooks/use-editor-workspace-prefs";
-import { isQuotaExceededError } from "@/lib/video/media-helpers";
+import {
+  clampShotTrim,
+  getClipAtTime,
+  isQuotaExceededError,
+  reorderShots,
+  splitShotAtTimelineTime,
+} from "@/lib/video/media-helpers";
 import type { EditorProject, EditorShot } from "@/types/studio";
 
 const mockPush = vi.fn();
@@ -313,5 +323,109 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /เสร็จสิ้น/ }));
     expect(screen.queryByText("ข้อความ / ซับไตเติลไทย")).toBeNull();
+  });
+
+  it("5. reorderShots moves first->last, middle->left, guards out-of-bounds, and preserves clip metadata", () => {
+    const s1 = { ...makeShot("s1", "ฉาก 1", 0), speed: 1.5 };
+    const s2 = { ...makeShot("s2", "ฉาก 2", 1), filterPreset: "scifi" as const };
+    const s3 = { ...makeShot("s3", "ฉาก 3", 2), transitionOut: "fade-black" as const };
+    const initial = [s1, s2, s3];
+
+    // Move first -> last
+    const firstToLast = reorderShots(initial, 0, 2);
+    expect(firstToLast.map((s) => s.id)).toEqual(["s2", "s3", "s1"]);
+    expect(firstToLast.map((s) => s.order)).toEqual([0, 1, 2]);
+    expect(firstToLast[2].speed).toBe(1.5);
+
+    // Move middle -> left
+    const midToLeft = reorderShots(initial, 1, 0);
+    expect(midToLeft.map((s) => s.id)).toEqual(["s2", "s1", "s3"]);
+    expect(midToLeft[0].filterPreset).toBe("scifi");
+
+    // Out-of-bounds guards return preserved order without throwing
+    expect(reorderShots(initial, -1, 2).map((s) => s.id)).toEqual([
+      "s1",
+      "s2",
+      "s3",
+    ]);
+    expect(reorderShots(initial, 0, 99).map((s) => s.id)).toEqual([
+      "s1",
+      "s2",
+      "s3",
+    ]);
+  });
+
+  it("6. getClipAtTime resolves #2 at 8.0s when #1 is 6.2s and #2 is 7.0s", () => {
+    const clip1 = { ...makeShot("c1", "ฉาก 1", 0), durationSec: 6.2, trimStartSec: 0, trimEndSec: 6.2 };
+    const clip2 = { ...makeShot("c2", "ฉาก 2", 1), durationSec: 7.0, trimStartSec: 0, trimEndSec: 7.0 };
+
+    expect(getClipAtTime([clip1, clip2], 0)?.shot.id).toBe("c1");
+    expect(getClipAtTime([clip1, clip2], 6.1)?.shot.id).toBe("c1");
+    expect(getClipAtTime([clip1, clip2], 8.0)?.shot.id).toBe("c2");
+    expect(getClipAtTime([clip1, clip2], 20.0)?.shot.id).toBe("c2");
+  });
+
+  it("7. clampShotTrim prevents 6.2s > 6.0s mismatch and enforces 0 <= trimStart < trimEnd <= sourceDuration", () => {
+    const mismatched = { durationSec: 6.0, trimStartSec: 0, trimEndSec: 6.2 };
+    const normalized = clampShotTrim(mismatched);
+    expect(normalized.sourceDurationSec).toBe(6.2);
+    expect(normalized.trimEndSec).toBeLessThanOrEqual(normalized.sourceDurationSec);
+    expect(normalized.trimStartSec).toBeLessThan(normalized.trimEndSec);
+
+    // Attempting to push trimStart past trimEnd clamps cleanly
+    const clampedStart = clampShotTrim(mismatched, { trimStartSec: 9.0 });
+    expect(clampedStart.trimStartSec).toBeLessThan(clampedStart.trimEndSec);
+    expect(clampedStart.trimEndSec).toBeLessThanOrEqual(clampedStart.sourceDurationSec);
+  });
+
+  it("8. splitShotAtTimelineTime produces two valid clips whose combined duration equals the original clip", () => {
+    const clip = { ...makeShot("s1", "คลิปยาว", 0), durationSec: 10, trimStartSec: 1, trimEndSec: 9 };
+    // Playhead at 3.0s into the timeline -> source offset 1 + 3 = 4.0s
+    const result = splitShotAtTimelineTime([clip], 3.0, {
+      createId: () => "s1-part2",
+    });
+    expect(result).not.toBeNull();
+    expect(result!.nextShots).toHaveLength(2);
+    const [part1, part2] = result!.nextShots;
+    expect(part1.trimStartSec).toBe(1);
+    expect(part1.trimEndSec).toBe(4);
+    expect(part2.trimStartSec).toBe(4);
+    expect(part2.trimEndSec).toBe(9);
+    const combinedDur =
+      (part1.trimEndSec - part1.trimStartSec) +
+      (part2.trimEndSec - part2.trimStartSec);
+    expect(combinedDur).toBeCloseTo(8, 5);
+  });
+
+  it("9. updateSeamTransition updates ONLY the target seam and resets cleanly back to none", () => {
+    const s1 = makeShot("s1", "ฉาก 1", 0);
+    const s2 = makeShot("s2", "ฉาก 2", 1);
+    const s3 = makeShot("s3", "ฉาก 3", 2);
+
+    const updated = updateSeamTransition([s1, s2, s3], 0, "flash-white", 0.8);
+    expect(updated[0].transitionOut).toBe("flash-white");
+    expect(updated[0].transitionDurationSec).toBe(0.8);
+    // Unrelated clips remain untouched
+    expect(updated[1].transitionOut).toBe("none");
+    expect(updated[2].transitionOut).toBe("none");
+
+    // Resetting back to hard cut (none)
+    const reset = updateSeamTransition(updated, 0, "none", 0.5);
+    expect(reset[0].transitionOut).toBe("none");
+  });
+
+  it("10. applyTransitionToAllSeams applies to all junctions and clamps safely for short clips", () => {
+    const s1 = { ...makeShot("s1", "ฉาก 1", 0), durationSec: 6, trimStartSec: 0, trimEndSec: 6 };
+    const s2 = { ...makeShot("s2", "ฉากสั้น", 1), durationSec: 0.8, trimStartSec: 0, trimEndSec: 0.8 };
+    const s3 = { ...makeShot("s3", "ฉาก 3", 2), durationSec: 5, trimStartSec: 0, trimEndSec: 5 };
+
+    // Request 1.0s crossfade across all seams; since s2 is 0.8s, half is 0.4s max!
+    const applied = applyTransitionToAllSeams([s1, s2, s3], "crossfade", 1.0);
+    expect(applied[0].transitionOut).toBe("crossfade");
+    expect(applied[0].transitionDurationSec).toBe(0.4);
+    expect(applied[1].transitionOut).toBe("crossfade");
+    expect(applied[1].transitionDurationSec).toBe(0.4);
+    // Final clip has no outgoing seam
+    expect(applied[2].transitionOut).toBe("none");
   });
 });

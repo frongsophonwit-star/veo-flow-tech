@@ -39,10 +39,13 @@ import type { EditAssistPlan } from "@/lib/ai/editor-ai-schemas";
 import {
   computeTimelineLayout,
   createDownscaledImageThumbnail,
+  getClipAtTime,
   getShotSpeed,
   isQuotaExceededError,
   probeVideoMetadata,
   reindexShots,
+  reorderShots,
+  splitShotAtTimelineTime,
 } from "@/lib/video/media-helpers";
 import {
   DEFAULT_AUDIO_MIXER_STATE,
@@ -55,7 +58,12 @@ import type {
   EditorProject,
   EditorShot,
   EditorTrackAudio,
+  ShotTransitionType,
 } from "@/types/studio";
+import {
+  applyTransitionToAllSeams,
+  updateSeamTransition,
+} from "@/lib/video/effects";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -76,6 +84,7 @@ import {
   type LibraryVideoChoice,
 } from "./library-picker-modal";
 import { ExportDialog } from "./export-dialog";
+import { TransitionPickerSheet } from "./transition-picker-sheet";
 import { MobileEditorShell } from "./mobile-editor-shell";
 import { LayoutCustomizerPopover } from "./layout-customizer-popover";
 import { AccountMenu } from "@/components/auth/account-menu";
@@ -273,6 +282,9 @@ export function EditorView() {
   const [isImporting, setIsImporting] = React.useState(false);
   const [libraryModalOpen, setLibraryModalOpen] = React.useState(false);
   const [exportDialogOpen, setExportDialogOpen] = React.useState(false);
+  const [activeSeamIndex, setActiveSeamIndex] = React.useState<number | null>(
+    null
+  );
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [dismissedIncomingAudioId, setDismissedIncomingAudioId] =
     React.useState<string | null>(null);
@@ -953,6 +965,7 @@ export function EditorView() {
   const handleReorderShot = (fromIndex: number, toIndex: number) => {
     if (
       !activeProject ||
+      fromIndex === toIndex ||
       fromIndex < 0 ||
       toIndex < 0 ||
       fromIndex >= sortedShots.length ||
@@ -960,10 +973,7 @@ export function EditorView() {
     ) {
       return;
     }
-    const copy = [...sortedShots];
-    const [moved] = copy.splice(fromIndex, 1);
-    copy.splice(toIndex, 0, moved);
-    void patchProject({ shots: reindexShots(copy) });
+    void patchProject({ shots: reorderShots(sortedShots, fromIndex, toIndex) });
   };
 
   const handleDuplicateShot = React.useCallback(
@@ -1034,20 +1044,80 @@ export function EditorView() {
   );
 
   const handleSplitAtPlayhead = React.useCallback(() => {
-    const { items } = computeTimelineLayout(sortedShots);
-    if (items.length === 0) return;
-    const active =
-      items.find(
-        (it) =>
-          currentTimeSec >= it.timelineStartSec &&
-          currentTimeSec < it.timelineEndSec
-      ) ?? items.find((it) => it.shot.id === selectedShotId);
-    if (!active) return;
-    const speed = getShotSpeed(active.shot);
-    const localTimeline = Math.max(0, currentTimeSec - active.timelineStartSec);
-    const sourceCutSec = active.shot.trimStartSec + localTimeline * speed;
-    handleSplitShot(active.shot.id, sourceCutSec);
-  }, [sortedShots, currentTimeSec, selectedShotId, handleSplitShot]);
+    if (!activeProject) return;
+    const result = splitShotAtTimelineTime(sortedShots, currentTimeSec, {
+      fallbackShotId: selectedShotId ?? undefined,
+      createId: createSafeId,
+    });
+    if (!result) {
+      setToastMessage("คลิปสั้นเกินไปที่จะแบ่งครึ่ง (ต้องยาวอย่างน้อย 0.4 วิ)");
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMessage(null);
+      }, 2400);
+      return;
+    }
+    void patchProject({ shots: result.nextShots });
+    setSelectedShotId(result.secondShotId);
+  }, [activeProject, sortedShots, currentTimeSec, selectedShotId, patchProject]);
+
+  const handleUpdateSeamTransition = React.useCallback(
+    (
+      seamIndex: number,
+      transitionOut: ShotTransitionType,
+      durationSec: number
+    ) => {
+      if (!activeProject) return;
+      const nextShots = updateSeamTransition(
+        sortedShots,
+        seamIndex,
+        transitionOut,
+        durationSec
+      );
+      void patchProject({ shots: nextShots });
+    },
+    [activeProject, sortedShots, patchProject]
+  );
+
+  const handleApplyTransitionToAllSeams = React.useCallback(
+    (transitionOut: ShotTransitionType, durationSec: number) => {
+      if (!activeProject) return;
+      const nextShots = applyTransitionToAllSeams(
+        sortedShots,
+        transitionOut,
+        durationSec
+      );
+      void patchProject({ shots: nextShots });
+      setToastMessage(
+        transitionOut === "none"
+          ? "ตั้งค่าทุกจุดเชื่อมเป็นตัดฉับแล้ว"
+          : "ใช้ทรานซิชันกับทุกจุดเชื่อมเรียบร้อย"
+      );
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastMessage(null);
+      }, 2400);
+    },
+    [activeProject, sortedShots, patchProject]
+  );
+
+  const handlePreviewSeam = React.useCallback(
+    (seamIndex: number) => {
+      const { items } = computeTimelineLayout(sortedShots);
+      const seamItem = items[seamIndex];
+      if (!seamItem) return;
+      const startPreviewAt = Math.max(0, seamItem.timelineEndSec - 1.0);
+      setActiveSeamIndex(null);
+      setSelectedShotId(seamItem.shot.id);
+      setCurrentTimeSec(startPreviewAt);
+      setIsPlaying(true);
+    },
+    [sortedShots]
+  );
 
   const handleDeleteShot = React.useCallback(
     (shotId: string) => {
@@ -1126,17 +1196,34 @@ export function EditorView() {
     }
   }, [selectedTrackId, selectedShotId, handleDeleteBgmTrack, handleDeleteShot]);
 
+  // Two-Way Sync (1): Playhead -> Active Clip Auto-Select
+  const handlePlayheadTimeChange = React.useCallback(
+    (nextTimeSec: number) => {
+      setCurrentTimeSec(nextTimeSec);
+      const hit = getClipAtTime(sortedShots, nextTimeSec);
+      if (hit && hit.shot.id !== selectedShotId) {
+        setSelectedShotId(hit.shot.id);
+      }
+    },
+    [sortedShots, selectedShotId]
+  );
+
+  // Two-Way Sync (2): Clip Tap -> Playhead Seek (when playhead is outside the tapped clip)
   const handleSelectShotAndSeek = React.useCallback(
     (shotId: string) => {
       setSelectedShotId(shotId);
       setSelectedTrackId(null);
       const { items } = computeTimelineLayout(sortedShots);
       const match = items.find((it) => it.shot.id === shotId);
-      if (match) {
+      if (
+        match &&
+        (currentTimeSec < match.timelineStartSec ||
+          currentTimeSec >= match.timelineEndSec)
+      ) {
         setCurrentTimeSec(match.timelineStartSec);
       }
     },
-    [sortedShots]
+    [sortedShots, currentTimeSec]
   );
 
   // Reset preview shuttle speed to 1x whenever playback stops
@@ -1533,10 +1620,12 @@ export function EditorView() {
         highlightedItemId={highlightedItemId}
         errorMessage={errorMessage}
         incomingAudioBanner={incomingAudioBannerNode}
-        onTimeChange={setCurrentTimeSec}
+        onTimeChange={handlePlayheadTimeChange}
         onPlayingChange={setIsPlaying}
         onSelectShot={setSelectedShotId}
         onSelectShotAndSeek={handleSelectShotAndSeek}
+        onSplitAtPlayhead={handleSplitAtPlayhead}
+        onOpenSeamTransition={setActiveSeamIndex}
         onSwitchProject={(id) => {
           setIsPlaying(false);
           setActiveProjectId(id);
@@ -1824,7 +1913,7 @@ export function EditorView() {
               hideTextTrack={hideTextTrack}
               premiereDesktop
               previewSpeedMultiplier={previewSpeedMultiplier}
-              onTimeChange={setCurrentTimeSec}
+              onTimeChange={handlePlayheadTimeChange}
               onPlayingChange={setIsPlaying}
               onSelectShot={setSelectedShotId}
               onAudioLevelsChange={handleAudioLevelsChange}
@@ -1888,12 +1977,13 @@ export function EditorView() {
               onFocusTrack={setFocusedTrack}
               onActiveToolChange={setTimelineTool}
               onOpenShotInspector={() => setEasyInspectorOpen(true)}
-              onSeek={setCurrentTimeSec}
+              onSeek={handlePlayheadTimeChange}
               onSelectShot={setSelectedShotId}
               onSelectShotAndSeek={handleSelectShotAndSeek}
               onSelectTrack={setSelectedTrackId}
               onUpdateShot={handleUpdateShot}
               onSplitAtPlayhead={handleSplitAtPlayhead}
+              onOpenSeamTransition={setActiveSeamIndex}
               onDuplicateSelectedShot={() => {
                 if (selectedShotId) handleDuplicateShot(selectedShotId);
               }}
@@ -2095,6 +2185,16 @@ export function EditorView() {
       <ShortcutsModal
         open={shortcutsModalOpen}
         onClose={() => setShortcutsModalOpen(false)}
+      />
+
+      <TransitionPickerSheet
+        open={activeSeamIndex !== null}
+        seamIndex={activeSeamIndex}
+        sortedShots={sortedShots}
+        onClose={() => setActiveSeamIndex(null)}
+        onUpdateSeam={handleUpdateSeamTransition}
+        onApplyAllSeams={handleApplyTransitionToAllSeams}
+        onPreviewSeam={handlePreviewSeam}
       />
     </>
   );

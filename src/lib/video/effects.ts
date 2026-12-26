@@ -85,14 +85,149 @@ export const SPEED_OPTIONS: ShotSpeed[] = [0.5, 0.75, 1, 1.25, 1.5, 2];
 export interface TransitionOptionDefinition {
   id: ShotTransitionType;
   labelTh: string;
+  shortLabelTh: string;
 }
 
 export const TRANSITION_OPTIONS: TransitionOptionDefinition[] = [
-  { id: "none", labelTh: "ไม่มี" },
-  { id: "fade-black", labelTh: "เฟดดำ" },
-  { id: "dissolve", labelTh: "ซ้อนภาพ" },
-  { id: "slide-left", labelTh: "สไลด์ซ้าย" },
+  { id: "none", labelTh: "ตัดฉับ (ไม่มี)", shortLabelTh: "ตัดฉับ" },
+  { id: "fade-black", labelTh: "เฟดดำ", shortLabelTh: "เฟดดำ" },
+  { id: "crossfade", labelTh: "ซ้อนภาพ (Dissolve)", shortLabelTh: "ซ้อนภาพ" },
+  { id: "slide-left", labelTh: "สไลด์ซ้าย", shortLabelTh: "สไลด์ซ้าย" },
+  { id: "slide-right", labelTh: "สไลด์ขวา", shortLabelTh: "สไลด์ขวา" },
+  { id: "zoom-in", labelTh: "ซูมเข้า", shortLabelTh: "ซูมเข้า" },
+  { id: "flash-white", labelTh: "แฟลชขาว", shortLabelTh: "แฟลชขาว" },
 ];
+
+export const TRANSITION_DURATION_PRESETS = [0.3, 0.5, 0.8, 1.0] as const;
+
+/**
+ * Normalizes legacy `"dissolve"` values into `"crossfade"` cleanly.
+ */
+export function normalizeTransitionType(
+  raw?: ShotTransitionType | null
+): ShotTransitionType {
+  if (!raw) return "none";
+  if (raw === "dissolve") return "crossfade";
+  return raw;
+}
+
+export function getTransitionLabelTh(type?: ShotTransitionType | null): string {
+  const normalized = normalizeTransitionType(type);
+  return (
+    TRANSITION_OPTIONS.find((opt) => opt.id === normalized)?.labelTh ??
+    "ตัดฉับ (ไม่มี)"
+  );
+}
+
+/**
+ * Clamps transition duration so it never exceeds half of either adjacent clip's trimmed duration.
+ */
+export function clampTransitionDurationForPair(
+  requestedSec: number,
+  durASec: number,
+  durBSec: number
+): number {
+  const safeReq = Number.isFinite(requestedSec) ? requestedSec : 0.5;
+  const maxByClips = Math.min(durASec, durBSec) * 0.5;
+  const upper = Math.max(0.1, Math.min(1.0, maxByClips));
+  const clamped = Math.max(0.1, Math.min(safeReq, upper));
+  return Math.round(clamped * 100) / 100;
+}
+
+/**
+ * Computes effective trimmed duration of a single shot for safe transition clamping.
+ */
+function getShotTrimmedEffectiveDur(shot: EditorShot): number {
+  const start = Math.max(0, shot.trimStartSec || 0);
+  const end = Math.max(start, shot.trimEndSec || shot.durationSec || 0.2);
+  const srcDur = Math.max(0.1, end - start);
+  const spd =
+    typeof shot.speed === "number" && Number.isFinite(shot.speed)
+      ? Math.min(2, Math.max(0.5, shot.speed))
+      : 1;
+  return Math.max(0.1, srcDur / spd);
+}
+
+/**
+ * Updates ONLY the junction between shots[seamIndex] and shots[seamIndex + 1]
+ * without mutating unrelated clips.
+ */
+export function updateSeamTransition(
+  shots: EditorShot[],
+  seamIndex: number,
+  transitionOut: ShotTransitionType,
+  transitionDurationSec: number
+): EditorShot[] {
+  if (seamIndex < 0 || seamIndex >= shots.length - 1) return shots;
+  const normalized = normalizeTransitionType(transitionOut);
+  const durA = getShotTrimmedEffectiveDur(shots[seamIndex]);
+  const durB = getShotTrimmedEffectiveDur(shots[seamIndex + 1]);
+  const safeDur =
+    normalized === "none"
+      ? 0.5
+      : clampTransitionDurationForPair(transitionDurationSec, durA, durB);
+
+  return shots.map((shot, idx) =>
+    idx === seamIndex
+      ? {
+          ...shot,
+          transitionOut: normalized,
+          transitionDurationSec: safeDur,
+        }
+      : shot
+  );
+}
+
+/**
+ * Applies a transition & duration to ALL valid clip junctions (0 .. length - 2),
+ * clamping each junction safely to half of its shorter adjacent clip.
+ */
+export function applyTransitionToAllSeams(
+  shots: EditorShot[],
+  transitionOut: ShotTransitionType,
+  transitionDurationSec: number
+): EditorShot[] {
+  if (shots.length <= 1) return shots;
+  const normalized = normalizeTransitionType(transitionOut);
+
+  return shots.map((shot, idx) => {
+    if (idx >= shots.length - 1) {
+      return { ...shot, transitionOut: "none" };
+    }
+    const durA = getShotTrimmedEffectiveDur(shot);
+    const durB = getShotTrimmedEffectiveDur(shots[idx + 1]);
+    const safeDur =
+      normalized === "none"
+        ? 0.5
+        : clampTransitionDurationForPair(transitionDurationSec, durA, durB);
+    return {
+      ...shot,
+      transitionOut: normalized,
+      transitionDurationSec: safeDur,
+    };
+  });
+}
+
+/**
+ * Maps a ShotTransitionType to its FFmpeg xfade transition name, or null if handled via fade filter / hard cut.
+ */
+export function mapTransitionToFfmpegXfade(
+  type: ShotTransitionType
+): string | null {
+  const normalized = normalizeTransitionType(type);
+  switch (normalized) {
+    case "crossfade":
+      return "fade";
+    case "slide-left":
+      return "slideleft";
+    case "slide-right":
+      return "slideright";
+    case "zoom-in":
+      return "zoomin";
+    default:
+      return null;
+  }
+}
 
 export const DEFAULT_TEXT_OVERLAY: ShotTextOverlay = {
   text: "",
@@ -125,13 +260,13 @@ export function getShotSaturation(shot: EditorShot): number {
 }
 
 export function getShotTransitionOut(shot: EditorShot): ShotTransitionType {
-  return shot.transitionOut ?? "none";
+  return normalizeTransitionType(shot.transitionOut);
 }
 
 export function getShotTransitionDuration(shot: EditorShot): number {
   const val = shot.transitionDurationSec;
   if (typeof val !== "number" || !Number.isFinite(val)) return 0.5;
-  return Math.min(1.0, Math.max(0.3, val));
+  return Math.min(1.0, Math.max(0.1, val));
 }
 
 export function getShotAudioFadeIn(shot: EditorShot): number {

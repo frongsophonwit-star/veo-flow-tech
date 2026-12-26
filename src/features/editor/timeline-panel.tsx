@@ -30,7 +30,11 @@ import {
   formatTimecode,
   getShotSpeed,
 } from "@/lib/video/media-helpers";
-import { getShotTransitionOut } from "@/lib/video/effects";
+import {
+  getShotTransitionDuration,
+  getShotTransitionOut,
+  getTransitionLabelTh,
+} from "@/lib/video/effects";
 import type {
   AudioTrackKey,
   EditorAudioMixerState,
@@ -146,6 +150,7 @@ interface TimelinePanelProps {
   onSelectTrack: (trackId: string | null) => void;
   onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
   onSplitAtPlayhead: () => void;
+  onOpenSeamTransition?: (seamIndex: number) => void;
   onDuplicateSelectedShot: () => void;
   onDeleteSelectedItem: () => void;
   onAddMusicQuick: () => void;
@@ -184,6 +189,7 @@ export function TimelinePanel({
   onSelectTrack,
   onUpdateShot,
   onSplitAtPlayhead,
+  onOpenSeamTransition,
   onDuplicateSelectedShot,
   onDeleteSelectedItem,
   onAddMusicQuick,
@@ -830,7 +836,8 @@ export function TimelinePanel({
                         <img
                           src={item.shot.thumbnailDataUrl}
                           alt=""
-                          className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none"
+                          draggable={false}
+                          className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none select-none"
                         />
                       )}
                       <div className="relative z-10 min-w-0 flex-1">
@@ -877,6 +884,40 @@ export function TimelinePanel({
                   </div>
                 );
               })}
+
+              {/* Clickable Scene Transition Connectors on every seam between clip[i] and clip[i+1] */}
+              {onOpenSeamTransition &&
+                items.slice(0, -1).map((item) => {
+                  const trans = getShotTransitionOut(item.shot);
+                  const dur = getShotTransitionDuration(item.shot);
+                  const isActive = trans !== "none";
+                  const seamLeftPx = item.timelineEndSec * pxPerSec;
+                  const tooltip = isActive
+                    ? `ฉากเชื่อม #${item.index + 1}→#${item.index + 2}: ${getTransitionLabelTh(trans)} · ${dur.toFixed(1)} วิ`
+                    : `ฉากเชื่อม #${item.index + 1}→#${item.index + 2}: ตัดฉับ (คลิกเพื่อเพิ่มทรานซิชัน)`;
+                  return (
+                    <button
+                      key={`seam-${item.shot.id}`}
+                      type="button"
+                      title={tooltip}
+                      aria-label={tooltip}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenSeamTransition(item.index);
+                      }}
+                      style={{ left: `${seamLeftPx}px` }}
+                      className={cn(
+                        "absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 h-6 w-6 rounded-md border flex items-center justify-center text-[11px] font-bold shadow-md transition-transform hover:scale-110 cursor-pointer",
+                        isActive
+                          ? "border-cyan-300 bg-cyan-500 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.65)]"
+                          : "border-slate-500/80 bg-[#0f131b]/95 text-slate-300 hover:border-cyan-400 hover:text-cyan-200"
+                      )}
+                    >
+                      {isActive ? "⋈" : "|"}
+                    </button>
+                  );
+                })}
             </div>
 
             {/* A1: Voiceover Lane (Emerald/Teal Waveform Bars) */}

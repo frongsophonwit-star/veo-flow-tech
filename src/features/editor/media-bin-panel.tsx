@@ -213,7 +213,8 @@ export function MediaBinPanel({
                           <img
                             src={shot.thumbnailDataUrl}
                             alt={shot.title}
-                            className="w-full h-full object-cover"
+                            draggable={false}
+                            className="w-full h-full object-cover pointer-events-none select-none"
                           />
                         ) : (
                           <Film className="h-4 w-4 text-slate-600" />
