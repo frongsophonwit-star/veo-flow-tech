@@ -21,7 +21,7 @@
     "dexie": "^4.4.7",
     "dexie-react-hooks": "^4.4.0",
     "firebase": "^13.5.1",
-    "firebase-admin": "^14.7.0",
+    "firebase-admin": "^12.7.0",
     "lucide-react": "^1.95.0",
     "next": "16.5.3",
     "react": "19.3.1",
