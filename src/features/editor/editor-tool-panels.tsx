@@ -984,6 +984,33 @@ export function TextOverlayPanel({
   selectedShot: EditorShot | null;
   onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
 }) {
+  const shotId = selectedShot?.id ?? null;
+  const externalText = selectedShot?.textOverlay?.text ?? "";
+
+  // Local synchronous draft state so Android Gboard Thai IME never drops keystrokes
+  // while IndexedDB persists asynchronously.
+  const [draftText, setDraftText] = React.useState(externalText);
+  const debounceRef = React.useRef<number | null>(null);
+  const lastShotIdRef = React.useRef<string | null>(shotId);
+
+  React.useEffect(() => {
+    if (lastShotIdRef.current !== shotId) {
+      lastShotIdRef.current = shotId;
+      setDraftText(externalText);
+    } else if (externalText !== draftText && debounceRef.current === null) {
+      setDraftText(externalText);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shotId, externalText]);
+
+  React.useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+      }
+    };
+  }, []);
+
   if (!selectedShot) {
     return (
       <EmptyShotNotice message="เลือกช็อตวิดีโอเพื่อเพิ่มข้อความหรือซับไตเติลภาษาไทย" />
@@ -993,13 +1020,38 @@ export function TextOverlayPanel({
   const overlay: ShotTextOverlay = {
     ...DEFAULT_TEXT_OVERLAY,
     ...(selectedShot.textOverlay ?? {}),
+    text: draftText,
+  };
+
+  const commitOverlay = (next: ShotTextOverlay) => {
+    onUpdateShot(selectedShot.id, {
+      textOverlay: next.text.trim().length > 0 ? next : undefined,
+    });
   };
 
   const patchOverlay = (patch: Partial<ShotTextOverlay>) => {
     const next: ShotTextOverlay = { ...overlay, ...patch };
-    onUpdateShot(selectedShot.id, {
-      textOverlay: next.text.trim().length > 0 || patch.text !== undefined ? next : undefined,
-    });
+    if (patch.text !== undefined) {
+      setDraftText(patch.text);
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+      }
+      debounceRef.current = window.setTimeout(() => {
+        debounceRef.current = null;
+        commitOverlay(next);
+      }, 180);
+      return;
+    }
+    commitOverlay(next);
+  };
+
+  const handleClearText = () => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setDraftText("");
+    onUpdateShot(selectedShot.id, { textOverlay: undefined });
   };
 
   return (
@@ -1009,10 +1061,10 @@ export function TextOverlayPanel({
           <Type className="h-3.5 w-3.5 text-sky-400" />
           ข้อความ / ซับไตเติลภาษาไทย
         </span>
-        {overlay.text.trim() && (
+        {draftText.trim() && (
           <button
             type="button"
-            onClick={() => onUpdateShot(selectedShot.id, { textOverlay: undefined })}
+            onClick={handleClearText}
             className="text-[11px] text-slate-400 hover:text-red-400 flex items-center gap-0.5 cursor-pointer"
           >
             <X className="h-3 w-3" />
@@ -1023,9 +1075,17 @@ export function TextOverlayPanel({
 
       <textarea
         rows={2}
+        aria-label="ข้อความ / ซับไตเติลภาษาไทย"
         placeholder="พิมพ์ข้อความภาษาไทยที่ต้องการแสดงบนช็อตนี้..."
-        value={overlay.text}
+        value={draftText}
         onChange={(e) => patchOverlay({ text: e.target.value })}
+        onBlur={() => {
+          if (debounceRef.current !== null) {
+            window.clearTimeout(debounceRef.current);
+            debounceRef.current = null;
+            commitOverlay({ ...overlay, text: draftText });
+          }
+        }}
         className="w-full rounded-lg border border-slate-700 bg-slate-950/90 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"
       />
 

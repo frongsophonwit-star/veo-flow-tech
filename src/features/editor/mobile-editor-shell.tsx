@@ -33,6 +33,7 @@ import {
 import { createAudioAsset } from "@/lib/db/database";
 import { probeAudioDuration } from "@/lib/video/media-helpers";
 import { NAV_ITEMS } from "@/components/layout/nav-items";
+import { useAuth } from "@/components/auth/auth-provider";
 import { useLanguage } from "@/lib/i18n/language-context";
 import {
   formatDurationShort,
@@ -246,10 +247,56 @@ export function MobileEditorShell({
   onDeleteBgmTrack,
 }: MobileEditorShellProps) {
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
+  const visibleNavItems = React.useMemo(
+    () =>
+      NAV_ITEMS.filter(
+        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
+      ),
+    [isOwner]
+  );
+
   const [activeSheet, setActiveSheet] = React.useState<MobileDockTool | null>(
     null
   );
   const [dockSubmenu, setDockSubmenu] = React.useState<"root" | "audio">("root");
+  const [dockToast, setDockToast] = React.useState<string | null>(null);
+  const dockToastTimerRef = React.useRef<number | null>(null);
+
+  const showDockToast = React.useCallback((msg: string) => {
+    setDockToast(msg);
+    if (dockToastTimerRef.current !== null) {
+      window.clearTimeout(dockToastTimerRef.current);
+    }
+    dockToastTimerRef.current = window.setTimeout(() => {
+      setDockToast(null);
+    }, 2400);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (dockToastTimerRef.current !== null) {
+        window.clearTimeout(dockToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const requiresClip = (tool: MobileDockTool): boolean =>
+    tool === "trim" ||
+    tool === "effects" ||
+    tool === "transition" ||
+    tool === "text" ||
+    tool === "audio";
+
+  const handleOpenToolSheet = (tool: MobileDockTool) => {
+    if (requiresClip(tool) && sortedShots.length === 0) {
+      showDockToast("กรุณาเพิ่มคลิปวิดีโอก่อนปรับแต่ง");
+      return;
+    }
+    setVoiceRecBarOpen(false);
+    setActiveSheet((prev) => (prev === tool ? null : tool));
+  };
   const [voiceRecBarOpen, setVoiceRecBarOpen] = React.useState(false);
   const [isRecordingVoice, setIsRecordingVoice] = React.useState(false);
   const [recordElapsedSec, setRecordElapsedSec] = React.useState(0);
@@ -994,6 +1041,10 @@ export function MobileEditorShell({
             <button
               type="button"
               onClick={() => {
+                if (sortedShots.length === 0) {
+                  showDockToast("กรุณาเพิ่มคลิปวิดีโอก่อนปรับแต่ง");
+                  return;
+                }
                 setActiveSheet(null);
                 setVoiceRecBarOpen((v) => !v);
               }}
@@ -1012,10 +1063,7 @@ export function MobileEditorShell({
 
             <button
               type="button"
-              onClick={() => {
-                setVoiceRecBarOpen(false);
-                setActiveSheet((prev) => (prev === "audio" ? null : "audio"));
-              }}
+              onClick={() => handleOpenToolSheet("audio")}
               className={cn(
                 "min-h-[44px] min-w-[82px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-2 shrink-0 transition-colors cursor-pointer",
                 activeSheet === "audio"
@@ -1044,8 +1092,7 @@ export function MobileEditorShell({
                       setDockSubmenu("audio");
                       return;
                     }
-                    setVoiceRecBarOpen(false);
-                    setActiveSheet((prev) => (prev === tool.id ? null : tool.id));
+                    handleOpenToolSheet(tool.id);
                   }}
                   className={cn(
                     "min-h-[44px] min-w-[62px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-1.5 shrink-0 transition-colors cursor-pointer",
@@ -1065,6 +1112,17 @@ export function MobileEditorShell({
         )}
       </nav>
 
+      {/* Dock Feedback Toast (e.g., 0 clips warning) */}
+      {dockToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 rounded-full border border-amber-500/40 bg-[#0C1222]/95 px-4 py-2 text-xs font-medium text-amber-200 shadow-2xl whitespace-nowrap"
+        >
+          {dockToast}
+        </div>
+      )}
+
       {/* Add Clip Picker Bottom Sheet */}
       {addClipSheetOpen && (
         <div
@@ -1072,7 +1130,7 @@ export function MobileEditorShell({
           onClick={() => setAddClipSheetOpen(false)}
         >
           <div
-            className="w-full rounded-t-2xl border-t border-slate-700 bg-[#0B1222] p-4 pb-8 space-y-3"
+            className="w-full rounded-t-2xl border-t border-slate-700 bg-[#0B1222] p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -1179,7 +1237,7 @@ export function MobileEditorShell({
 
             {/* App Navigation Links */}
             <nav className="space-y-1">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = item.href === "/editor";
                 return (

@@ -79,6 +79,7 @@ import { ExportDialog } from "./export-dialog";
 import { MobileEditorShell } from "./mobile-editor-shell";
 import { LayoutCustomizerPopover } from "./layout-customizer-popover";
 import { AccountMenu } from "@/components/auth/account-menu";
+import { useAuth } from "@/components/auth/auth-provider";
 import type { AddAudioTrackOptions } from "@/features/audio/sound-catalog-browser";
 import { useEditorWorkspacePrefs } from "@/hooks/use-editor-workspace-prefs";
 import { useUndoHistory } from "@/hooks/use-undo-history";
@@ -90,6 +91,15 @@ export function EditorView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { t } = useLanguage();
+  const { user } = useAuth();
+  const isOwner = user?.role === "owner";
+  const visibleDesktopNavItems = React.useMemo(
+    () =>
+      NAV_ITEMS.filter(
+        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
+      ),
+    [isOwner]
+  );
   const incomingAudioAssetId = searchParams.get("audioAssetId");
 
   // Hydrate lightweight project list (strip heavy Blobs from non-active project entries)
@@ -380,17 +390,36 @@ export function EditorView() {
     [activeProject]
   );
 
-  // Auto-select first shot if none selected
+  // Synchronous playhead-aware auto-select fallback so selectedShot is never null when clips exist
+  const effectiveSelectedShotIndex = React.useMemo(() => {
+    if (sortedShots.length === 0) return -1;
+    if (selectedShotId) {
+      const exactIdx = sortedShots.findIndex((s) => s.id === selectedShotId);
+      if (exactIdx >= 0) return exactIdx;
+    }
+    const layout = computeTimelineLayout(sortedShots);
+    const atPlayhead = layout.items.find(
+      (it) =>
+        currentTimeSec >= it.timelineStartSec &&
+        currentTimeSec <= it.timelineEndSec
+    );
+    return atPlayhead ? atPlayhead.index : 0;
+  }, [sortedShots, selectedShotId, currentTimeSec]);
+
+  const selectedShotIndex = effectiveSelectedShotIndex;
+
+  // Keep selectedShotId state synchronized with the resolved clip
   React.useEffect(() => {
     if (!activeProject) return;
     if (sortedShots.length === 0) {
-      setSelectedShotId(null);
+      if (selectedShotId !== null) setSelectedShotId(null);
       return;
     }
-    if (!selectedShotId || !sortedShots.some((s) => s.id === selectedShotId)) {
-      setSelectedShotId(sortedShots[0].id);
+    const resolvedId = sortedShots[effectiveSelectedShotIndex]?.id ?? sortedShots[0].id;
+    if (selectedShotId !== resolvedId) {
+      setSelectedShotId(resolvedId);
     }
-  }, [activeProject, sortedShots, selectedShotId]);
+  }, [activeProject, sortedShots, effectiveSelectedShotIndex, selectedShotId]);
 
   const audioAssetList = React.useMemo(() => audioAssets ?? [], [audioAssets]);
 
@@ -406,11 +435,6 @@ export function EditorView() {
     }
     return map;
   }, [mediaAssets]);
-
-  const selectedShotIndex = React.useMemo(
-    () => sortedShots.findIndex((s) => s.id === selectedShotId),
-    [sortedShots, selectedShotId]
-  );
 
   const selectedShot =
     selectedShotIndex >= 0 ? sortedShots[selectedShotIndex] : null;
@@ -1999,7 +2023,7 @@ export function EditorView() {
 
               {/* App Navigation Links */}
               <nav className="space-y-1">
-                {NAV_ITEMS.map((item) => {
+                {visibleDesktopNavItems.map((item) => {
                   const Icon = item.icon;
                   const active = item.href === "/editor";
                   return (
