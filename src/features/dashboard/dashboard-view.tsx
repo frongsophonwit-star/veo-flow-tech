@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Film,
+  LogIn,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -18,6 +19,7 @@ import {
   updateEditorProject,
 } from "@/lib/db/database";
 import { isQuotaExceededError } from "@/lib/video/media-helpers";
+import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -57,6 +59,7 @@ function formatShortDate(timestamp: number): string {
 
 export function DashboardView() {
   const router = useRouter();
+  const { user, loading: authLoading, isFirebaseConfigured, signIn } = useAuth();
   const [creating, setCreating] = React.useState(false);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [showRecoveryAction, setShowRecoveryAction] = React.useState(false);
@@ -145,6 +148,40 @@ export function DashboardView() {
 
   return (
     <div className="space-y-5 lg:space-y-6 max-w-5xl mx-auto">
+      {/* Prominent Non-Blocking Google Sign-In Banner for Guests */}
+      {!user && (
+        <section className="rounded-2xl border border-cyan-500/30 bg-gradient-to-r from-[#0B162C] via-[#0E1B33] to-cyan-950/30 px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center shrink-0">
+              <LogIn className="h-4.5 w-4.5 text-cyan-400" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-white leading-snug">
+                เข้าสู่ระบบด้วย Google เพื่อบันทึกสิทธิ์และเชื่อมต่อ API Key ส่วนตัว
+              </p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                หรือใช้งานตัดต่อบนเครื่องต่อได้ทันทีโดยไม่ต้องล็อกอิน
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            disabled={authLoading}
+            onClick={() => {
+              if (!isFirebaseConfigured) {
+                showToast("ยังไม่ได้ตั้งค่า Firebase ใน .env.local — คุณยังใช้งานตัดต่อออฟไลน์ได้ทันที");
+                return;
+              }
+              void signIn();
+            }}
+            className="min-h-[44px] w-full sm:w-auto shrink-0 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-semibold text-sm shadow-sm cursor-pointer"
+          >
+            <LogIn className="h-4 w-4 text-blue-600" />
+            {authLoading ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบด้วย Google"}
+          </Button>
+        </section>
+      )}
+
       {/* Top Action Area */}
       <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/95 via-[#0C1426] to-blue-950/35 p-4 sm:p-6 space-y-3.5">
         <div className="space-y-1">

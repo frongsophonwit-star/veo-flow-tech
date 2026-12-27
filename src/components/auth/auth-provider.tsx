@@ -14,6 +14,15 @@ import {
   type EditorEntitlements,
   type UserProfileSummary,
 } from "@/lib/auth/entitlements";
+import {
+  BYOK_CHANGED_EVENT,
+  clearByokKeys,
+  clearByokPromptDismissal,
+  hasAnyByokKey,
+  isByokPromptDismissed,
+  setActiveByokUid,
+} from "@/lib/ai/byok-storage";
+import { ByokSetupModal } from "./byok-setup-modal";
 
 interface AuthContextValue {
   user: UserProfileSummary | null;
@@ -21,11 +30,17 @@ interface AuthContextValue {
   loading: boolean;
   isFirebaseConfigured: boolean;
   authError: string | null;
+  hasByokKeys: boolean;
+  byokModalOpen: boolean;
+  openByokModal: () => void;
+  closeByokModal: () => void;
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   getAuthHeaders: () => Promise<Record<string, string>>;
-  deleteAccount: (confirmText: string) => Promise<{ ok: boolean; errorTh?: string }>;
+  deleteAccount: (
+    confirmText: string
+  ) => Promise<{ ok: boolean; errorTh?: string }>;
 }
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
@@ -35,34 +50,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = React.useState(false);
   const [configured, setConfigured] = React.useState(false);
   const [authError, setAuthError] = React.useState<string | null>(null);
+  const [byokModalOpen, setByokModalOpen] = React.useState(false);
+  const [hasByokKeys, setHasByokKeys] = React.useState(false);
+  const [byokToast, setByokToast] = React.useState<string | null>(null);
+  const lastAutoPromptUidRef = React.useRef<string | null>(null);
 
-  const fetchServerProfile = React.useCallback(async (forceRefresh = false) => {
-    const token = await getCurrentIdToken(forceRefresh);
-    if (!token) {
-      setUser(null);
-      return;
-    }
+  const showByokToast = React.useCallback((message: string) => {
+    setByokToast(message);
+    window.setTimeout(() => {
+      setByokToast((prev) => (prev === message ? null : prev));
+    }, 3200);
+  }, []);
 
-    try {
-      const res = await fetch("/api/auth/me", {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setAuthError(
-          data.errorTh || "ไม่สามารถยืนยันสิทธิ์บัญชีจากเซิร์ฟเวอร์ได้"
-        );
+  const syncByokState = React.useCallback((uid: string | null) => {
+    setActiveByokUid(uid);
+    setHasByokKeys(hasAnyByokKey(uid));
+  }, []);
+
+  const fetchServerProfile = React.useCallback(
+    async (forceRefresh = false) => {
+      const token = await getCurrentIdToken(forceRefresh);
+      if (!token) {
         setUser(null);
+        syncByokState(null);
         return;
       }
-      const profile = (await res.json()) as UserProfileSummary;
-      setUser(profile);
-      setAuthError(null);
-    } catch {
-      setAuthError("ไม่สามารถเชื่อมต่อระบบตรวจสอบบัญชีผู้ใช้ได้");
-    }
+
+      try {
+        const res = await fetch("/api/auth/me", {
+          method: "GET",
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setAuthError(
+            data.errorTh || "ไม่สามารถยืนยันสิทธิ์บัญชีจากเซิร์ฟเวอร์ได้"
+          );
+          setUser(null);
+          syncByokState(null);
+          return;
+        }
+        const profile = (await res.json()) as UserProfileSummary;
+        setUser(profile);
+        syncByokState(profile.uid);
+        setAuthError(null);
+
+        // Auto-open BYOK setup modal for signed-in non-owner users who haven't saved a key
+        // and haven't dismissed the prompt in this session.
+        if (
+          profile.role !== "owner" &&
+          !hasAnyByokKey(profile.uid) &&
+          !isByokPromptDismissed(profile.uid) &&
+          lastAutoPromptUidRef.current !== profile.uid
+        ) {
+          lastAutoPromptUidRef.current = profile.uid;
+          setByokModalOpen(true);
+        }
+      } catch {
+        setAuthError("ไม่สามารถเชื่อมต่อระบบตรวจสอบบัญชีผู้ใช้ได้");
+      }
+    },
+    [syncByokState]
+  );
+
+  React.useEffect(() => {
+    const syncListener = () => {
+      setHasByokKeys(hasAnyByokKey());
+    };
+    syncListener();
+    window.addEventListener(BYOK_CHANGED_EVENT, syncListener);
+    return () => window.removeEventListener(BYOK_CHANGED_EVENT, syncListener);
   }, []);
 
   React.useEffect(() => {
@@ -76,7 +134,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!fbUser) {
+        lastAutoPromptUidRef.current = null;
         setUser(null);
+        syncByokState(null);
         setLoading(false);
         return;
       }
@@ -84,7 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => unsubscribe();
-  }, [fetchServerProfile]);
+  }, [fetchServerProfile, syncByokState]);
 
   const signIn = React.useCallback(async () => {
     setAuthError(null);
@@ -107,9 +167,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = React.useCallback(async () => {
     setAuthError(null);
+    const uid = user?.uid ?? null;
+    clearByokKeys(uid);
+    clearByokPromptDismissal(uid);
+    setActiveByokUid(null);
+    lastAutoPromptUidRef.current = null;
+    setByokModalOpen(false);
+    setHasByokKeys(false);
     await signOutUser();
     setUser(null);
-  }, []);
+  }, [user?.uid]);
 
   const refreshProfile = React.useCallback(async () => {
     await fetchServerProfile(true);
@@ -146,6 +213,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             errorTh: data.errorTh || "ไม่สามารถลบบัญชีได้ในขณะนี้",
           };
         }
+        const uid = user?.uid ?? null;
+        clearByokKeys(uid);
+        clearByokPromptDismissal(uid);
+        setActiveByokUid(null);
+        lastAutoPromptUidRef.current = null;
+        setByokModalOpen(false);
+        setHasByokKeys(false);
         await signOutUser();
         setUser(null);
         return { ok: true };
@@ -156,8 +230,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
     },
-    []
+    [user?.uid]
   );
+
+  const openByokModal = React.useCallback(() => setByokModalOpen(true), []);
+  const closeByokModal = React.useCallback(() => setByokModalOpen(false), []);
 
   const entitlements = React.useMemo(
     () => resolveExportEntitlements(user),
@@ -171,6 +248,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       isFirebaseConfigured: configured,
       authError,
+      hasByokKeys,
+      byokModalOpen,
+      openByokModal,
+      closeByokModal,
       signIn,
       signOut,
       refreshProfile,
@@ -183,6 +264,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       configured,
       authError,
+      hasByokKeys,
+      byokModalOpen,
+      openByokModal,
+      closeByokModal,
       signIn,
       signOut,
       refreshProfile,
@@ -191,7 +276,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <ByokSetupModal
+        open={byokModalOpen}
+        uid={user?.uid ?? null}
+        onClose={closeByokModal}
+        onSaved={showByokToast}
+      />
+      {byokToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-emerald-500/40 bg-[#0B1424]/95 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-emerald-200 shadow-2xl text-center"
+        >
+          {byokToast}
+        </div>
+      )}
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth(): AuthContextValue {

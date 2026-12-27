@@ -27,6 +27,7 @@ import {
   getOrInitSettings,
 } from "@/lib/db/database";
 import {
+  BYOK_CHANGED_EVENT,
   clearByokKeys,
   getByokKeys,
   saveByokKeys,
@@ -119,10 +120,15 @@ export function SettingsView() {
     ) ?? 0;
 
   React.useEffect(() => {
-    const keys = getByokKeys();
-    setByokGeminiKey(keys.geminiKey);
-    setByokFalKey(keys.falKey);
-  }, []);
+    const syncKeys = () => {
+      const keys = getByokKeys(user?.uid ?? null);
+      setByokGeminiKey(keys.geminiKey);
+      setByokFalKey(keys.falKey);
+    };
+    syncKeys();
+    window.addEventListener(BYOK_CHANGED_EVENT, syncKeys);
+    return () => window.removeEventListener(BYOK_CHANGED_EVENT, syncKeys);
+  }, [user?.uid]);
 
   React.useEffect(() => {
     if (!isOwner) return;
@@ -216,13 +222,16 @@ export function SettingsView() {
 
   const handleSaveByok = (e: React.FormEvent) => {
     e.preventDefault();
-    saveByokKeys({ geminiKey: byokGeminiKey, falKey: byokFalKey });
-    setByokSavedNotice("บันทึกคีย์ AI ส่วนตัวไว้ในอุปกรณ์นี้เรียบร้อยแล้ว");
+    saveByokKeys(
+      { geminiKey: byokGeminiKey, falKey: byokFalKey },
+      user?.uid ?? null
+    );
+    setByokSavedNotice("บันทึก API Key เรียบร้อยแล้ว");
     window.setTimeout(() => setByokSavedNotice(null), 2800);
   };
 
   const handleClearByok = () => {
-    clearByokKeys();
+    clearByokKeys(user?.uid ?? null);
     setByokGeminiKey("");
     setByokFalKey("");
     setConfirmClearByok(false);

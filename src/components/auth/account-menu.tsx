@@ -27,6 +27,8 @@ export function AccountMenu({ compact = false }: AccountMenuProps) {
     loading,
     isFirebaseConfigured,
     authError,
+    hasByokKeys,
+    openByokModal,
     signIn,
     signOut,
     deleteAccount,
@@ -97,7 +99,7 @@ export function AccountMenu({ compact = false }: AccountMenuProps) {
         >
           <LogIn className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
           <span className="truncate">
-            {loading ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบ Google"}
+            {loading ? "กำลังเข้าสู่ระบบ..." : "เข้าสู่ระบบด้วย Google"}
           </span>
         </button>
 
@@ -121,13 +123,16 @@ export function AccountMenu({ compact = false }: AccountMenuProps) {
               คุณยังสามารถตัดต่อออฟไลน์ในโหมดผู้เยี่ยมชมได้ทันที (ส่งออก 720p พร้อมลายน้ำ)
             </p>
             <div className="flex items-center justify-between pt-1 border-t border-[#242933]">
-              <Link
-                href="/settings"
-                onClick={() => setMenuOpen(false)}
-                className="text-[11px] text-cyan-400 hover:underline"
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openByokModal();
+                }}
+                className="text-[11px] text-cyan-400 hover:underline cursor-pointer"
               >
-                ตั้งค่าคีย์ BYOK
-              </Link>
+                จัดการ API Key (BYOK)
+              </button>
               <Link
                 href="/privacy"
                 onClick={() => setMenuOpen(false)}
@@ -210,14 +215,34 @@ export function AccountMenu({ compact = false }: AccountMenuProps) {
             </div>
 
             <div className="space-y-1">
-              <Link
-                href="/settings"
-                onClick={() => setMenuOpen(false)}
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-slate-200 hover:bg-[#1d222c]"
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  openByokModal();
+                }}
+                className="w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-slate-200 hover:bg-[#1d222c] cursor-pointer text-left"
               >
-                <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
-                ตั้งค่าคีย์ AI ส่วนตัว (BYOK)
-              </Link>
+                <span className="flex items-center gap-2 min-w-0">
+                  <KeyRound className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate">จัดการ API Key (BYOK)</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 text-[10px] shrink-0">
+                  <span
+                    className={cn(
+                      "h-2 w-2 rounded-full",
+                      hasByokKeys ? "bg-emerald-400" : "bg-slate-500"
+                    )}
+                  />
+                  <span
+                    className={
+                      hasByokKeys ? "text-emerald-300" : "text-slate-400"
+                    }
+                  >
+                    {hasByokKeys ? "เชื่อมต่อคีย์แล้ว" : "ยังไม่ใส่คีย์"}
+                  </span>
+                </span>
+              </button>
               <Link
                 href="/privacy"
                 onClick={() => setMenuOpen(false)}

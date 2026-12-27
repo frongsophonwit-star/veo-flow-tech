@@ -2,6 +2,11 @@
 
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
+  clearByokKeys,
+  clearByokPromptDismissal,
+  setActiveByokUid,
+} from "@/lib/ai/byok-storage";
+import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
@@ -93,6 +98,10 @@ export async function signInWithGoogle(): Promise<User | null> {
 
 export async function signOutUser(): Promise<void> {
   const auth = getFirebaseAuth();
+  const currentUid = auth?.currentUser?.uid ?? null;
+  clearByokKeys(currentUid);
+  clearByokPromptDismissal(currentUid);
+  setActiveByokUid(null);
   if (!auth) return;
   await signOut(auth);
 }
