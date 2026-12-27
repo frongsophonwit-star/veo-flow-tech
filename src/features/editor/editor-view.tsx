@@ -10,6 +10,7 @@ import {
   CloudUpload,
   Download,
   HelpCircle,
+  HardDrive,
   LayoutGrid,
   Loader2,
   Menu,
@@ -17,6 +18,7 @@ import {
   Music,
   Plus,
   Redo2,
+  RefreshCw,
   SlidersHorizontal,
   Smartphone,
   Trash2,
@@ -36,6 +38,7 @@ import {
   db,
   deleteEditorProject,
   ensureInitialEditorProject,
+  updateAudioAssetCategory,
   updateEditorProject,
 } from "@/lib/db/database";
 import {
@@ -45,15 +48,26 @@ import {
 import type { EditAssistPlan } from "@/lib/ai/editor-ai-schemas";
 import {
   computeTimelineLayout,
-  createDownscaledImageThumbnail,
   getClipAtTime,
+  getShotEffectiveDuration,
   getShotSpeed,
   isQuotaExceededError,
   probeVideoMetadata,
   reindexShots,
   reorderShots,
-  splitShotAtTimelineTime,
 } from "@/lib/video/media-helpers";
+import { computeSplitPoints } from "@/lib/video/editor-math";
+import {
+  isImageFile,
+  optimizeImageForEditor,
+} from "@/lib/media/optimize-image";
+import { editorTaskQueue } from "@/lib/queue/task-queue";
+import {
+  cleanupOrphanedLocalFiles,
+  estimateDeviceStorage,
+  type StorageUsageSummary,
+} from "@/lib/storage/storage-guard";
+import { computeVoiceOffsetForShot } from "@/lib/audio/audio-sync";
 import {
   DEFAULT_AUDIO_MIXER_STATE,
   type AudioTrackKey,
@@ -61,6 +75,7 @@ import {
 } from "@/lib/audio/mixer-state";
 import type {
   AudioAsset,
+  AudioAssetCategory,
   EditorAspectRatio,
   EditorProject,
   EditorShot,
@@ -94,6 +109,8 @@ import { ExportDialog } from "./export-dialog";
 import { TransitionPickerSheet } from "./transition-picker-sheet";
 import { MobileEditorShell } from "./mobile-editor-shell";
 import { LayoutCustomizerPopover } from "./layout-customizer-popover";
+import { TaskQueueBar } from "./task-queue-bar";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { AccountMenu } from "@/components/auth/account-menu";
 import { useAuth } from "@/components/auth/auth-provider";
 import type { AddAudioTrackOptions } from "@/features/audio/sound-catalog-browser";
@@ -176,12 +193,12 @@ export function EditorView() {
     null
   );
   const [isResettingCache, setIsResettingCache] = React.useState(false);
-  const [importProgress, setImportProgress] = React.useState<{
-    current: number;
-    total: number;
-    fileName: string;
-  } | null>(null);
-  const cancelImportRef = React.useRef(false);
+  const [previewResetKey, setPreviewResetKey] = React.useState(0);
+  const [storageSummary, setStorageSummary] =
+    React.useState<StorageUsageSummary | null>(null);
+  const [confirmCleanupOrphans, setConfirmCleanupOrphans] =
+    React.useState(false);
+  const [pwaHintDismissed, setPwaHintDismissed] = React.useState(false);
 
   const resolvedProjectId = activeProjectId ?? editorProjects?.[0]?.id ?? null;
 
@@ -217,33 +234,83 @@ export function EditorView() {
     }, 3500);
   }, []);
 
-  const handleBackupCurrentProjectToDrive = React.useCallback(async () => {
-    if (!activeProjectId || driveBackingUp) return;
-    setDriveBackingUp(true);
-    setDriveBackupStage("กำลังเชื่อมต่อ Google Drive...");
-    try {
-      const token = await requestGoogleDriveAccessToken(false);
-      await backupProjectToDrive(activeProjectId, token, (_pct, stage) => {
-        setDriveBackupStage(stage);
-      });
-      showDriveToast("สำรองโปรเจกต์ลง Google Drive เรียบร้อยแล้ว");
-    } catch (err) {
-      if (err instanceof DriveAuthExpiredError) {
-        showDriveToast(
-          "สิทธิ์ Google Drive หมดอายุ กรุณากดสำรองลง Drive อีกครั้งเพื่อเชื่อมต่อใหม่"
-        );
-      } else {
-        showDriveToast(
-          err instanceof Error
-            ? err.message
-            : "ไม่สามารถสำรองโปรเจกต์ลง Google Drive ได้"
-        );
-      }
-    } finally {
-      setDriveBackingUp(false);
-      setDriveBackupStage("");
+  const showEditorToast = React.useCallback((msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
     }
-  }, [activeProjectId, driveBackingUp, showDriveToast]);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+    }, 3000);
+  }, []);
+
+  const refreshStorageSummary = React.useCallback(async () => {
+    const est = await estimateDeviceStorage();
+    setStorageSummary(est);
+  }, []);
+
+  React.useEffect(() => {
+    void refreshStorageSummary();
+  }, [refreshStorageSummary]);
+
+  const handleResetPreview = React.useCallback(() => {
+    setIsPlaying(false);
+    setPreviewResetKey((k) => k + 1);
+    showEditorToast("รีเซ็ตหน้าพรีวิวแล้ว");
+  }, [showEditorToast]);
+
+  const handleCleanupOrphanFiles = React.useCallback(async () => {
+    setConfirmCleanupOrphans(false);
+    const result = await cleanupOrphanedLocalFiles();
+    await refreshStorageSummary();
+    showEditorToast(result.messageThai);
+  }, [refreshStorageSummary, showEditorToast]);
+
+  const handleBackupCurrentProjectToDrive = React.useCallback(() => {
+    if (!activeProjectId) return;
+    const projectIdToBackup = activeProjectId;
+    const res = editorTaskQueue.enqueue({
+      labelThai: "สำรองลง Google Drive",
+      detailThai: "กำลังเชื่อมต่อ Google Drive...",
+      timeoutSec: 60,
+      canCancel: true,
+      run: async ({ signal, updateProgress }) => {
+        setDriveBackingUp(true);
+        setDriveBackupStage("กำลังเชื่อมต่อ Google Drive...");
+        try {
+          const token = await requestGoogleDriveAccessToken(false);
+          if (signal.aborted) return;
+          await backupProjectToDrive(projectIdToBackup, token, (pct, stage) => {
+            if (signal.aborted) return;
+            setDriveBackupStage(stage);
+            updateProgress(pct, stage);
+          });
+          if (!signal.aborted) {
+            showDriveToast("สำรองโปรเจกต์ลง Google Drive เรียบร้อยแล้ว");
+          }
+        } catch (err) {
+          if (signal.aborted) return;
+          if (err instanceof DriveAuthExpiredError) {
+            showDriveToast(
+              "สิทธิ์ Google Drive หมดอายุ กรุณากดสำรองลง Drive อีกครั้งเพื่อเชื่อมต่อใหม่"
+            );
+          } else {
+            showDriveToast(
+              err instanceof Error
+                ? err.message
+                : "ไม่สามารถสำรองโปรเจกต์ลง Google Drive ได้"
+            );
+          }
+        } finally {
+          setDriveBackingUp(false);
+          setDriveBackupStage("");
+        }
+      },
+    });
+    if (!res.accepted && res.rejectionMessageThai) {
+      showDriveToast(res.rejectionMessageThai);
+    }
+  }, [activeProjectId, showDriveToast]);
   const [easyInspectorOpen, setEasyInspectorOpen] = React.useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = React.useState(false);
   const [focusedTrack, setFocusedTrack] = React.useState<TimelineTrackId>("v1");
@@ -347,10 +414,14 @@ export function EditorView() {
     React.useState<string | null>(null);
 
   const handleToggleMasterMute = React.useCallback(() => {
-    setAudioMixer((prev) => ({
-      ...prev,
-      isMasterMuted: !prev.isMasterMuted,
-    }));
+    setAudioMixer((prev) => {
+      const nextMuted = !prev.isMasterMuted;
+      editorTaskQueue.setMasterMuted(nextMuted);
+      return {
+        ...prev,
+        isMasterMuted: nextMuted,
+      };
+    });
   }, []);
 
   const handleToggleTrackMute = React.useCallback((key: AudioTrackKey) => {
@@ -749,7 +820,7 @@ export function EditorView() {
     setCurrentTimeSec(0);
   };
 
-  const handleUploadVideos = async (
+  const handleUploadVideos = (
     files: FileList,
     insertMode: "append" | "at-playhead" = "append"
   ) => {
@@ -757,183 +828,250 @@ export function EditorView() {
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
 
-    cancelImportRef.current = false;
-    setIsImporting(true);
-    setErrorMessage(null);
+    const firstFileName = fileArray[0].name;
+    const isFirstImage = isImageFile(fileArray[0]);
 
-    try {
-      const nextShots = [...sortedShots];
-      let insertCursor =
-        insertMode === "at-playhead" && selectedShotIndex >= 0
-          ? Math.min(nextShots.length, selectedShotIndex + 1)
-          : nextShots.length;
-      let addedCount = 0;
-      let lastAddedShotId: string | null = null;
-      let failedCount = 0;
-      let quotaHit = false;
-      let cancelled = false;
+    const enqueueRes = editorTaskQueue.enqueue({
+      labelThai: isFirstImage ? "กำลังนำเข้าภาพ" : "กำลังนำเข้าคลิป",
+      detailThai:
+        fileArray.length > 1
+          ? `${firstFileName} (1/${fileArray.length})`
+          : firstFileName,
+      timeoutSec: isFirstImage ? 15 : 20,
+      canCancel: true,
+      run: async ({ signal, updateProgress }) => {
+        setIsImporting(true);
+        setErrorMessage(null);
 
-      // Strict sequential queue (concurrency = 1) with main-thread yield between clips
-      for (let i = 0; i < fileArray.length; i += 1) {
-        if (cancelImportRef.current) {
-          cancelled = true;
-          break;
-        }
-
-        const file = fileArray[i];
-        setImportProgress({
-          current: i + 1,
-          total: fileArray.length,
-          fileName: file.name,
-        });
-
-        // Yield briefly to main thread so mobile Chrome UI stays responsive
-        await new Promise((r) => window.setTimeout(r, 30));
-
-        if (cancelImportRef.current) {
-          cancelled = true;
-          break;
-        }
+        const withTimeout = <T,>(
+          promise: Promise<T>,
+          ms: number,
+          label: string
+        ): Promise<T> =>
+          new Promise<T>((resolve, reject) => {
+            const timer = window.setTimeout(
+              () => reject(new Error(`การประมวลผลไฟล์ ${label} ใช้เวลานานเกินกำหนด`)),
+              ms
+            );
+            const onAbort = () => {
+              window.clearTimeout(timer);
+              reject(new DOMException("Aborted", "AbortError"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            promise.then(
+              (val) => {
+                window.clearTimeout(timer);
+                signal.removeEventListener("abort", onAbort);
+                resolve(val);
+              },
+              (err) => {
+                window.clearTimeout(timer);
+                signal.removeEventListener("abort", onAbort);
+                reject(err);
+              }
+            );
+          });
 
         try {
-          const isImage =
-            file.type.startsWith("image/") ||
-            /\.(png|jpe?g|webp)$/i.test(file.name);
+          const latestProj = await db.editorProjects.get(activeProject.id);
+          const baseShots = latestProj
+            ? [...latestProj.shots].sort((a, b) => a.order - b.order)
+            : [...sortedShots];
+          const nextShots = [...baseShots];
+          let insertCursor =
+            insertMode === "at-playhead" && selectedShotIndex >= 0
+              ? Math.min(nextShots.length, selectedShotIndex + 1)
+              : nextShots.length;
+          let addedCount = 0;
+          let lastAddedShotId: string | null = null;
+          let failedCount = 0;
+          let quotaHit = false;
+          let cancelled = false;
 
-          if (isImage) {
-            const thumbDataUrl = await createDownscaledImageThumbnail(
-              file,
-              240,
-              0.6
+          for (let i = 0; i < fileArray.length; i += 1) {
+            if (signal.aborted) {
+              cancelled = true;
+              break;
+            }
+
+            const file = fileArray[i];
+            const pct = Math.round(((i + 0.2) / fileArray.length) * 100);
+            updateProgress(
+              pct,
+              fileArray.length > 1
+                ? `${file.name} (${i + 1}/${fileArray.length})`
+                : file.name
             );
-            const cleanTitle =
-              file.name.replace(/\.[^/.]+$/, "") ||
-              `ภาพที่ ${nextShots.length + 1}`;
-            const imageShot: EditorShot = {
-              id: createSafeId(),
-              order: nextShots.length,
-              title: cleanTitle,
-              sourceType: "upload",
-              mediaType: "image",
-              imageBlob: file,
-              thumbnailDataUrl: thumbDataUrl,
-              durationSec: 15,
-              trimStartSec: 0,
-              trimEndSec: 4,
-              volume: 0,
-              muted: true,
-              voiceOffsetSec: 0,
-              voiceVolume: 1,
-              speed: 1,
-              filterPreset: "none",
-              brightness: 0,
-              contrast: 1,
-              saturation: 1,
-              transitionOut: "none",
-              transitionDurationSec: 0.5,
-              audioFadeInSec: 0,
-              audioFadeOutSec: 0,
-              frameFit: "contain",
-            };
-            nextShots.splice(insertCursor, 0, imageShot);
-            insertCursor += 1;
-            lastAddedShotId = imageShot.id;
-          } else {
-            const meta = await probeVideoMetadata(file);
-            const cleanTitle =
-              file.name.replace(/\.[^/.]+$/, "") ||
-              `ช็อตที่ ${nextShots.length + 1}`;
-            const shot: EditorShot = {
-              id: createSafeId(),
-              order: nextShots.length,
-              title: cleanTitle,
-              sourceType: "upload",
-              mediaType: "video",
-              videoBlob: file,
-              thumbnailDataUrl: meta.thumbnailDataUrl,
-              durationSec: meta.durationSec,
-              trimStartSec: 0,
-              trimEndSec: meta.durationSec,
-              volume: 1,
-              muted: false,
-              voiceOffsetSec: 0,
-              voiceVolume: 1,
-              speed: 1,
-              filterPreset: "none",
-              brightness: 0,
-              contrast: 1,
-              saturation: 1,
-              transitionOut: "none",
-              transitionDurationSec: 0.5,
-              audioFadeInSec: 0,
-              audioFadeOutSec: 0,
-            };
-            nextShots.splice(insertCursor, 0, shot);
-            insertCursor += 1;
-            lastAddedShotId = shot.id;
+
+            await new Promise((r) => window.setTimeout(r, 20));
+            if (signal.aborted) {
+              cancelled = true;
+              break;
+            }
+
+            try {
+              if (isImageFile(file)) {
+                // Dedicated image path — NEVER routes through video decoder or FFmpeg
+                const optimized = await withTimeout(
+                  optimizeImageForEditor(file, {
+                    maxEdgePx: 1920,
+                    quality: 0.85,
+                    thumbMaxEdgePx: 240,
+                    timeoutMs: 14000,
+                  }),
+                  16000,
+                  file.name
+                );
+                const cleanTitle =
+                  file.name.replace(/\.[^/.]+$/, "") ||
+                  `ภาพที่ ${nextShots.length + 1}`;
+                const imageShot: EditorShot = {
+                  id: createSafeId(),
+                  order: nextShots.length,
+                  title: cleanTitle,
+                  sourceType: "upload",
+                  mediaType: "image",
+                  imageBlob: optimized.blob,
+                  thumbnailDataUrl: optimized.thumbnailDataUrl,
+                  durationSec: 15,
+                  trimStartSec: 0,
+                  trimEndSec: 4,
+                  volume: 0,
+                  muted: true,
+                  voiceOffsetSec: 0,
+                  voiceVolume: 1,
+                  speed: 1,
+                  filterPreset: "none",
+                  brightness: 0,
+                  contrast: 1,
+                  saturation: 1,
+                  transitionOut: "none",
+                  transitionDurationSec: 0.5,
+                  audioFadeInSec: 0,
+                  audioFadeOutSec: 0,
+                  frameFit: "contain",
+                };
+                nextShots.splice(insertCursor, 0, imageShot);
+                insertCursor += 1;
+                lastAddedShotId = imageShot.id;
+              } else {
+                const meta = await withTimeout(
+                  probeVideoMetadata(file),
+                  18000,
+                  file.name
+                );
+                const cleanTitle =
+                  file.name.replace(/\.[^/.]+$/, "") ||
+                  `ช็อตที่ ${nextShots.length + 1}`;
+                const shot: EditorShot = {
+                  id: createSafeId(),
+                  order: nextShots.length,
+                  title: cleanTitle,
+                  sourceType: "upload",
+                  mediaType: "video",
+                  videoBlob: file,
+                  thumbnailDataUrl: meta.thumbnailDataUrl,
+                  durationSec: meta.durationSec,
+                  trimStartSec: 0,
+                  trimEndSec: meta.durationSec,
+                  volume: 1,
+                  muted: false,
+                  voiceOffsetSec: 0,
+                  voiceVolume: 1,
+                  speed: 1,
+                  filterPreset: "none",
+                  brightness: 0,
+                  contrast: 1,
+                  saturation: 1,
+                  transitionOut: "none",
+                  transitionDurationSec: 0.5,
+                  audioFadeInSec: 0,
+                  audioFadeOutSec: 0,
+                };
+                nextShots.splice(insertCursor, 0, shot);
+                insertCursor += 1;
+                lastAddedShotId = shot.id;
+              }
+
+              const saved = await patchProject(
+                { shots: reindexShots(nextShots) },
+                { skipHistory: addedCount > 0 }
+              );
+              if (!saved) {
+                insertCursor = Math.max(0, insertCursor - 1);
+                nextShots.splice(insertCursor, 1);
+                quotaHit = true;
+                break;
+              }
+              addedCount += 1;
+              updateProgress(
+                Math.round(((i + 1) / fileArray.length) * 100),
+                file.name
+              );
+            } catch (err) {
+              if (
+                signal.aborted ||
+                (err instanceof DOMException && err.name === "AbortError")
+              ) {
+                cancelled = true;
+                break;
+              }
+              if (isQuotaExceededError(err)) {
+                quotaHit = true;
+                setErrorMessage(
+                  "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบคลิปเก่าหรือนำเข้าทีละน้อย"
+                );
+                break;
+              }
+              failedCount += 1;
+              console.warn(
+                "[VEO_FLOW_TECH:EditorView.uploadVideos] Skipped unreadable media file:",
+                file.name,
+                err
+              );
+            }
           }
 
-          // Persist incrementally so already-imported clips survive quota errors or cancel
-          const saved = await patchProject(
-            { shots: reindexShots(nextShots) },
-            { skipHistory: addedCount > 0 }
-          );
-          if (!saved) {
-            insertCursor = Math.max(0, insertCursor - 1);
-            nextShots.splice(insertCursor, 1);
-            quotaHit = true;
-            break;
+          if (addedCount > 0) {
+            const reindexed = reindexShots(nextShots);
+            const lastAdded =
+              (lastAddedShotId
+                ? reindexed.find((s) => s.id === lastAddedShotId)
+                : undefined) ?? reindexed[reindexed.length - 1];
+            if (lastAdded) {
+              setSelectedShotId(lastAdded.id);
+              setSelectedTrackId(null);
+              const layout = computeTimelineLayout(reindexed);
+              const match = layout.items.find(
+                (it) => it.shot.id === lastAdded.id
+              );
+              triggerTimelineFocus({
+                targetTimeSec: match?.timelineStartSec ?? currentTimeSec,
+                targetLane: "v1",
+                highlightItemId: lastAdded.id,
+                toastMessageTh: cancelled
+                  ? `นำเข้าแล้ว ${addedCount} ไฟล์ (ยกเลิกส่วนที่เหลือ)`
+                  : `เพิ่มสื่อลงไทม์ไลน์แล้ว (${addedCount} ไฟล์)`,
+              });
+            }
+            void refreshStorageSummary();
+          } else if (cancelled) {
+            showEditorToast("ยกเลิกการนำเข้าแล้ว");
           }
-          addedCount += 1;
-        } catch (err) {
-          if (isQuotaExceededError(err)) {
-            quotaHit = true;
+
+          if (failedCount > 0 && !quotaHit) {
             setErrorMessage(
-              "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบคลิปเก่าหรือนำเข้าทีละน้อย"
+              `ไม่สามารถนำเข้าไฟล์ได้ ${failedCount} ไฟล์ กรุณาตรวจสอบรูปแบบไฟล์ (.mp4, .webm, .jpg, .png, .webp)`
             );
-            break;
           }
-          failedCount += 1;
-          console.warn(
-            "[VEO_FLOW_TECH:EditorView.uploadVideos] Skipped unreadable media file:",
-            file.name
-          );
+        } finally {
+          setIsImporting(false);
         }
-      }
+      },
+    });
 
-      if (addedCount > 0) {
-        const reindexed = reindexShots(nextShots);
-        const lastAdded =
-          (lastAddedShotId
-            ? reindexed.find((s) => s.id === lastAddedShotId)
-            : undefined) ?? reindexed[reindexed.length - 1];
-        if (lastAdded) {
-          setSelectedShotId(lastAdded.id);
-          setSelectedTrackId(null);
-          const layout = computeTimelineLayout(reindexed);
-          const match = layout.items.find((it) => it.shot.id === lastAdded.id);
-          triggerTimelineFocus({
-            targetTimeSec: match?.timelineStartSec ?? currentTimeSec,
-            targetLane: "v1",
-            highlightItemId: lastAdded.id,
-            toastMessageTh: cancelled
-              ? `นำเข้าแล้ว ${addedCount} คลิป (ยกเลิกส่วนที่เหลือ)`
-              : `เพิ่มคลิปลงไทม์ไลน์แล้ว (${addedCount} คลิป)`,
-          });
-        }
-      } else if (cancelled) {
-        setToastMessage("ยกเลิกการนำเข้าคลิปแล้ว");
-      }
-
-      if (failedCount > 0 && !quotaHit) {
-        setErrorMessage(
-          `ไม่สามารถอ่านไฟล์วิดีโอได้ ${failedCount} ไฟล์ กรุณาใช้ไฟล์ .mp4 หรือ .webm ที่รองรับบนเบราว์เซอร์`
-        );
-      }
-    } finally {
-      setIsImporting(false);
-      setImportProgress(null);
-      cancelImportRef.current = false;
+    if (!enqueueRes.accepted && enqueueRes.rejectionMessageThai) {
+      showEditorToast(enqueueRes.rejectionMessageThai);
     }
   };
 
@@ -1118,23 +1256,39 @@ export function EditorView() {
 
   const handleSplitAtPlayhead = React.useCallback(() => {
     if (!activeProject) return;
-    const result = splitShotAtTimelineTime(sortedShots, currentTimeSec, {
-      fallbackShotId: selectedShotId ?? undefined,
-      createId: createSafeId,
+    const split = computeSplitPoints(sortedShots, currentTimeSec, {
+      minEdgeSec: 0.3,
     });
-    if (!result) {
-      setToastMessage("คลิปสั้นเกินไปที่จะแบ่งครึ่ง (ต้องยาวอย่างน้อย 0.4 วิ)");
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-      toastTimerRef.current = window.setTimeout(() => {
-        setToastMessage(null);
-      }, 2400);
+    if (!split.ok) {
+      showEditorToast(split.messageThai);
       return;
     }
-    void patchProject({ shots: result.nextShots });
-    setSelectedShotId(result.secondShotId);
-  }, [activeProject, sortedShots, currentTimeSec, selectedShotId, patchProject]);
+    const source = sortedShots[split.shotIndex];
+    if (!source) return;
+
+    const secondShotId = createSafeId();
+    const firstPart: EditorShot = {
+      ...source,
+      title: `${source.title} (ส่วนที่ 1)`,
+      trimStartSec: split.firstTrimStartSec,
+      trimEndSec: split.firstTrimEndSec,
+    };
+    const secondPart: EditorShot = {
+      ...source,
+      id: secondShotId,
+      title: `${source.title} (ส่วนที่ 2)`,
+      trimStartSec: split.secondTrimStartSec,
+      trimEndSec: split.secondTrimEndSec,
+      voiceAssetId: undefined,
+      voiceOffsetSec: 0,
+    };
+
+    const nextShots = [...sortedShots];
+    nextShots.splice(split.shotIndex, 1, firstPart, secondPart);
+    void patchProject({ shots: reindexShots(nextShots) });
+    setSelectedShotId(secondShotId);
+    showEditorToast("แบ่งคลิปเรียบร้อยแล้ว");
+  }, [activeProject, sortedShots, currentTimeSec, patchProject, showEditorToast]);
 
   const handleUpdateSeamTransition = React.useCallback(
     (
@@ -1220,7 +1374,7 @@ export function EditorView() {
         startTimeSec,
         trimStartSec: 0,
         trimEndSec: asset.durationSec > 0 ? asset.durationSec : 10,
-        volume: trackType === "bgm" ? 0.35 : 0.9,
+        volume: trackType === "bgm" ? 0.35 : 0.75,
         muted: false,
         loop,
       };
@@ -1259,6 +1413,81 @@ export function EditorView() {
       }
     },
     [activeProject, selectedTrackId, patchProject]
+  );
+
+  const handleSwitchTrackCategory = React.useCallback(
+    (track: EditorTrackAudio, nextCategory: AudioAssetCategory) => {
+      if (!activeProject) return;
+      void updateAudioAssetCategory(track.audioAssetId, nextCategory);
+
+      if (nextCategory === "voice") {
+        const targetShot = selectedShot ?? sortedShots[0];
+        if (!targetShot) {
+          showEditorToast("กรุณาเพิ่มคลิปวิดีโอก่อนย้ายไปยังเสียงพากย์ (A1)");
+          return;
+        }
+        const { items } = computeTimelineLayout(sortedShots);
+        const targetTiming =
+          items.find(
+            (it) =>
+              track.startTimeSec >= it.timelineStartSec &&
+              track.startTimeSec < it.timelineEndSec
+          ) ??
+          items.find((it) => it.shot.id === targetShot.id) ??
+          items[0];
+
+        const offsetSec = computeVoiceOffsetForShot(
+          targetTiming.timelineStartSec,
+          track.startTimeSec,
+          getShotEffectiveDuration(targetTiming.shot)
+        );
+        const nextShots = sortedShots.map((s) =>
+          s.id === targetTiming.shot.id
+            ? {
+                ...s,
+                voiceAssetId: track.audioAssetId,
+                voiceOffsetSec: offsetSec,
+                voiceVolume: Math.min(1.5, Math.max(0.5, track.volume || 0.85)),
+              }
+            : s
+        );
+        const remainingTracks = activeProject.bgmTracks.filter(
+          (tr) => tr.id !== track.id
+        );
+        void patchProject({ shots: nextShots, bgmTracks: remainingTracks });
+        if (selectedTrackId === track.id) setSelectedTrackId(null);
+        triggerTimelineFocus({
+          targetTimeSec: targetTiming.timelineStartSec + offsetSec,
+          targetLane: "a1",
+          highlightItemId: `a1-${targetTiming.shot.id}`,
+          toastMessageTh: "ย้ายไปยังแทร็กเสียงพากย์ (A1) แล้ว",
+        });
+        return;
+      }
+
+      const nextTracks = activeProject.bgmTracks.map((tr) =>
+        tr.id === track.id ? { ...tr, trackType: nextCategory } : tr
+      );
+      void patchProject({ bgmTracks: nextTracks });
+      triggerTimelineFocus({
+        targetTimeSec: track.startTimeSec,
+        targetLane: nextCategory === "sfx" ? "a3" : "a2",
+        highlightItemId: track.id,
+        toastMessageTh:
+          nextCategory === "bgm"
+            ? "ย้ายไปยังแทร็ก BGM (A2) แล้ว"
+            : "ย้ายไปยังแทร็ก SFX (A3) แล้ว",
+      });
+    },
+    [
+      activeProject,
+      selectedShot,
+      sortedShots,
+      selectedTrackId,
+      patchProject,
+      showEditorToast,
+      triggerTimelineFocus,
+    ]
   );
 
   const handleDeleteSelectedItem = React.useCallback(() => {
@@ -1726,6 +1955,15 @@ export function EditorView() {
         onAddBgmTrack={handleAddBgmTrack}
         onUpdateBgmTrack={handleUpdateBgmTrack}
         onDeleteBgmTrack={handleDeleteBgmTrack}
+        onSwitchTrackCategory={handleSwitchTrackCategory}
+        totalVideoDurationSec={totalTimelineDurationSec}
+        previewResetKey={previewResetKey}
+        onResetPreview={handleResetPreview}
+        storageSummary={storageSummary}
+        onRequestCleanupOrphans={() => setConfirmCleanupOrphans(true)}
+        onBackupToDrive={handleBackupCurrentProjectToDrive}
+        driveBackingUp={driveBackingUp}
+        driveBackupStage={driveBackupStage}
       />
       )}
 
@@ -1947,6 +2185,9 @@ export function EditorView() {
           </div>
         </header>
 
+        {/* Non-Blocking Animated 2-Slot Task Queue Bar */}
+        <TaskQueueBar />
+
         {/* Optional compact notification strip (incoming audio or upload error) */}
         {(incomingAudioBannerNode || errorMessage) && (
           <div className="px-3 py-1.5 border-b border-[#242933] bg-[#12151b] space-y-1 shrink-0">
@@ -2003,6 +2244,7 @@ export function EditorView() {
           {/* Center Panel: Preview Monitor */}
           <div className="flex-1 min-w-0 h-full overflow-hidden">
             <PreviewPlayer
+              key={previewResetKey}
               project={activeProject}
               audioAssetMap={audioAssetMap}
               mediaBlobMap={mediaBlobMap}
@@ -2031,6 +2273,7 @@ export function EditorView() {
                 audioAssets={audioAssetList}
                 bgmTracks={activeProject.bgmTracks}
                 currentTimeSec={currentTimeSec}
+                totalVideoDurationSec={totalTimelineDurationSec}
                 premiereDesktop
                 requestedTab={requestedInspectorTab}
                 enabledToolTabs={workspacePrefs.enabledToolTabs}
@@ -2047,6 +2290,7 @@ export function EditorView() {
                 onAddBgmTrack={handleAddBgmTrack}
                 onUpdateBgmTrack={handleUpdateBgmTrack}
                 onDeleteBgmTrack={handleDeleteBgmTrack}
+                onSwitchTrackCategory={handleSwitchTrackCategory}
               />
             </div>
           )}
@@ -2233,6 +2477,60 @@ export function EditorView() {
                     </option>
                   ))}
                 </select>
+
+                {/* Storage Guard + Preview Recovery */}
+                <div className="pt-2 space-y-1.5 border-t border-[#242933]">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="inline-flex items-center gap-1">
+                      <HardDrive className="h-3 w-3 text-cyan-400" />
+                      {storageSummary?.labelThai ?? "กำลังตรวจพื้นที่..."}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => {
+                        setDesktopMenuOpen(false);
+                        setConfirmCleanupOrphans(true);
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3 text-amber-400" />
+                      ล้างไฟล์ไม่ใช้
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => {
+                        setDesktopMenuOpen(false);
+                        handleResetPreview();
+                      }}
+                    >
+                      <RefreshCw className="h-3 w-3 text-cyan-400" />
+                      รีเซ็ตพรีวิว
+                    </Button>
+                  </div>
+                </div>
+
+                {!pwaHintDismissed && (
+                  <div className="rounded-lg border border-cyan-500/25 bg-cyan-950/20 px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] text-cyan-200/90">
+                    <span>
+                      ติดตั้งเป็นแอปเพื่อซ่อนแถบเบราว์เซอร์และเพิ่มพื้นที่ตัดต่อบนมือถือ
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="ซ่อนคำแนะนำติดตั้งแอป"
+                      onClick={() => setPwaHintDismissed(true)}
+                      className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* App Navigation Links */}
@@ -2264,34 +2562,16 @@ export function EditorView() {
       </div>
       )}
 
-      {/* Sequential Batch Import Progress Banner (Mobile & Desktop) */}
-      {importProgress && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-cyan-500/40 bg-[#0C1222]/95 backdrop-blur-md px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
-        >
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-xs font-semibold text-cyan-200">
-              กำลังนำเข้าคลิป {importProgress.current} / {importProgress.total}...
-            </p>
-            <p className="text-[11px] text-slate-400 truncate">
-              {importProgress.fileName}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              cancelImportRef.current = true;
-            }}
-            className="min-h-[36px] px-3 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/50 text-xs font-medium text-rose-200 shrink-0 cursor-pointer"
-          >
-            ยกเลิก
-          </button>
-        </div>
-      )}
-
       {/* Shared Modals */}
+      <ConfirmDialog
+        open={confirmCleanupOrphans}
+        title="ยืนยันล้างไฟล์ชั่วคราวที่ไม่ใช้งาน?"
+        description="ระบบจะลบเฉพาะไฟล์เสียง/ไฟล์สื่อที่ไม่ได้ถูกใช้งานในโปรเจกต์ใดเลย โปรเจกต์ตัดต่อทั้งหมดของคุณจะยังคงอยู่ครบถ้วน"
+        confirmLabel="ยืนยันล้างไฟล์ไม่ใช้"
+        onConfirm={() => void handleCleanupOrphanFiles()}
+        onCancel={() => setConfirmCleanupOrphans(false)}
+      />
+
       <LibraryPickerModal
         open={libraryModalOpen}
         onClose={() => setLibraryModalOpen(false)}

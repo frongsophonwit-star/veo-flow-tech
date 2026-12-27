@@ -566,6 +566,21 @@ export function PreviewPlayer({
         const rel = globalTime - track.startTimeSec;
         const inRange = rel >= 0 && rel < trackDuration;
 
+        // Smooth fade-out envelope in preview (matches FFmpeg export afade)
+        let fadeOutMult = 1;
+        if (!track.loop && track.fadeOutSec && track.fadeOutSec > 0.05 && inRange) {
+          const fadeDur = Math.min(track.fadeOutSec, trackDuration / 2);
+          const timeLeft = trackDuration - rel;
+          if (timeLeft < fadeDur) {
+            fadeOutMult = Math.max(0, Math.min(1, timeLeft / fadeDur));
+          }
+        }
+        const finalTrackVol = effTrack.muted
+          ? 0
+          : Math.min(1, Math.max(0, targetVol * fadeOutMult));
+        el.muted = effTrack.muted || finalTrackVol <= 0.001;
+        el.volume = el.muted ? 0 : finalTrackVol;
+
         if (playing && inRange && !effTrack.muted) {
           const targetTrackTime = track.loop
             ? rel % clipLen

@@ -22,8 +22,10 @@ import {
   Settings as SettingsIcon,
   Shield,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   clearAllLocalData,
@@ -45,6 +47,11 @@ import {
   formatBytes,
   useStorageEstimate,
 } from "@/hooks/use-storage-estimate";
+import {
+  cleanupOrphanedLocalFiles,
+  estimateDeviceStorage,
+  type StorageUsageSummary,
+} from "@/lib/storage/storage-guard";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { logAndFormatError } from "@/lib/errors/studio-error";
@@ -84,6 +91,10 @@ export function SettingsView() {
   const [savedNotice, setSavedNotice] = React.useState(false);
   const [confirmClear, setConfirmClear] = React.useState(false);
   const [confirmClearByok, setConfirmClearByok] = React.useState(false);
+  const [confirmCleanupOrphans, setConfirmCleanupOrphans] = React.useState(false);
+  const [orphanCleanupNotice, setOrphanCleanupNotice] = React.useState<string | null>(null);
+  const [deviceStorage, setDeviceStorage] = React.useState<StorageUsageSummary | null>(null);
+  const [pwaHintDismissed, setPwaHintDismissed] = React.useState(false);
   const [clearedNotice, setClearedNotice] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
@@ -213,6 +224,18 @@ export function SettingsView() {
       );
       setErrorMessage(formatted.userMessageTh);
     }
+  };
+
+  React.useEffect(() => {
+    void estimateDeviceStorage().then(setDeviceStorage);
+  }, []);
+
+  const handleCleanupOrphanFiles = async () => {
+    setConfirmCleanupOrphans(false);
+    const result = await cleanupOrphanedLocalFiles();
+    setOrphanCleanupNotice(result.messageThai);
+    void estimateDeviceStorage().then(setDeviceStorage);
+    window.setTimeout(() => setOrphanCleanupNotice(null), 3500);
   };
 
   const handleClearLocalData = async () => {
@@ -687,35 +710,78 @@ export function SettingsView() {
         </CardContent>
       </Card>
 
-      {/* Safe Personal Account & Privacy Card */}
+      {/* Safe Personal Account, Storage Guard & PWA Hint Card */}
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-base">
             <Shield className="h-4 w-4 text-blue-400" />
-            ความเป็นส่วนตัวและบัญชีผู้ใช้
+            ความเป็นส่วนตัว พื้นที่ในเครื่อง และบัญชีผู้ใช้
           </CardTitle>
           <CardDescription>
             ไฟล์วิดีโอของคุณประมวลผลบนอุปกรณ์นี้โดยตรง ไม่มีค่าตั้งค่าที่กระทบการทำงานของระบบ
           </CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2.5">
-          <Link href="/privacy">
-            <Button type="button" variant="secondary" size="sm">
-              <Shield className="h-4 w-4" />
-              นโยบายความเป็นส่วนตัว
-            </Button>
-          </Link>
-          {user && (
+        <CardContent className="space-y-3">
+          <div className="rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
+              <HardDrive className="h-4 w-4 text-cyan-400 shrink-0" />
+              <span>{deviceStorage?.labelThai ?? "กำลังตรวจสอบพื้นที่ในเครื่อง..."}</span>
+            </span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => void signOut()}
+              className="h-8 text-xs"
+              onClick={() => setConfirmCleanupOrphans(true)}
             >
-              <LogOut className="h-4 w-4" />
-              ออกจากระบบ
+              <Trash2 className="h-3.5 w-3.5 text-amber-400" />
+              ล้างไฟล์ชั่วคราวที่ไม่ใช้
             </Button>
+          </div>
+
+          {orphanCleanupNotice && (
+            <p className="text-xs text-emerald-400 flex items-center gap-1.5">
+              <Check className="h-3.5 w-3.5 shrink-0" />
+              {orphanCleanupNotice}
+            </p>
           )}
+
+          {!pwaHintDismissed && (
+            <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-3 py-2 flex items-center justify-between gap-2 text-xs text-cyan-200/90">
+              <span className="inline-flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-cyan-400 shrink-0" />
+                ติดตั้งเป็นแอปเพื่อซ่อนแถบเบราว์เซอร์และเพิ่มพื้นที่ตัดต่อบนมือถือ
+              </span>
+              <button
+                type="button"
+                aria-label="ซ่อนคำแนะนำติดตั้งแอป"
+                onClick={() => setPwaHintDismissed(true)}
+                className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link href="/privacy">
+              <Button type="button" variant="secondary" size="sm">
+                <Shield className="h-4 w-4" />
+                นโยบายความเป็นส่วนตัว
+              </Button>
+            </Link>
+            {user && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void signOut()}
+              >
+                <LogOut className="h-4 w-4" />
+                ออกจากระบบ
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -882,6 +948,16 @@ export function SettingsView() {
         </div>
       </details>
       )}
+
+      {/* 2-Step Confirmation Modal: Clean Orphan Temporary Files */}
+      <ConfirmDialog
+        open={confirmCleanupOrphans}
+        title="ยืนยันล้างไฟล์ชั่วคราวที่ไม่ใช้งาน?"
+        description="ระบบจะลบเฉพาะไฟล์เสียงหรือไฟล์สื่อที่ไม่ได้ถูกใช้งานในโปรเจกต์ใดเลย โปรเจกต์ตัดต่อทั้งหมดของคุณจะยังคงอยู่ครบถ้วน"
+        confirmLabel="ยืนยันล้างไฟล์ไม่ใช้"
+        onConfirm={() => void handleCleanupOrphanFiles()}
+        onCancel={() => setConfirmCleanupOrphans(false)}
+      />
 
       {/* 2-Step Confirmation Modal: Clear BYOK Keys */}
       <ConfirmDialog

@@ -576,7 +576,9 @@ describe("Full-App Mobile Stability & Regression Suite", () => {
     const fcIdx = mixArgs.indexOf("-filter_complex");
     expect(fcIdx).toBeGreaterThan(-1);
     const fc = mixArgs[fcIdx + 1];
-    expect(fc).toContain("amix=inputs=3:duration=first:dropout_transition=0:normalize=0[aout]");
+    expect(fc).toContain(
+      "amix=inputs=3:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
+    );
     expect(fc).toContain("adelay=1500|1500");
     expect(mixArgs).toContain("-map");
     expect(mixArgs).toContain("[vout]");

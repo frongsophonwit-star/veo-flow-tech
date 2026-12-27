@@ -8,17 +8,22 @@ import {
   AudioLines,
   Bot,
   Check,
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
+  CloudUpload,
   Copy,
   Download,
   Film,
   FolderOpen,
+  HardDrive,
   Menu,
   Mic,
   Music,
   Play,
   Plus,
   Redo2,
+  RefreshCw,
   Scissors,
   Sliders,
   Sparkles,
@@ -55,11 +60,14 @@ import {
 } from "@/lib/video/effects";
 import type {
   AudioAsset,
+  AudioAssetCategory,
   EditorAspectRatio,
   EditorProject,
   EditorShot,
   EditorTrackAudio,
 } from "@/types/studio";
+import type { StorageUsageSummary } from "@/lib/storage/storage-guard";
+import { TaskQueueBar } from "./task-queue-bar";
 import type { EditorAudioMixerState } from "@/lib/audio/mixer-state";
 import type { AddAudioTrackOptions } from "@/features/audio/sound-catalog-browser";
 import type {
@@ -164,6 +172,18 @@ interface MobileEditorShellProps {
   onAddBgmTrack: (audioAsset: AudioAsset, options?: AddAudioTrackOptions) => void;
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
   onDeleteBgmTrack: (trackId: string) => void;
+  onSwitchTrackCategory?: (
+    track: EditorTrackAudio,
+    nextCategory: AudioAssetCategory
+  ) => void;
+  totalVideoDurationSec?: number;
+  previewResetKey?: number;
+  onResetPreview?: () => void;
+  storageSummary?: StorageUsageSummary | null;
+  onRequestCleanupOrphans?: () => void;
+  onBackupToDrive?: () => void;
+  driveBackingUp?: boolean;
+  driveBackupStage?: string;
 }
 
 const SHEET_TITLE_MAP: Record<MobileDockTool, string> = {
@@ -281,6 +301,15 @@ export function MobileEditorShell({
   onAddBgmTrack,
   onUpdateBgmTrack,
   onDeleteBgmTrack,
+  onSwitchTrackCategory,
+  totalVideoDurationSec = 0,
+  previewResetKey = 0,
+  onResetPreview,
+  storageSummary = null,
+  onRequestCleanupOrphans,
+  onBackupToDrive,
+  driveBackingUp = false,
+  driveBackupStage = "",
 }: MobileEditorShellProps) {
   const { t } = useLanguage();
   const { user } = useAuth();
@@ -303,7 +332,27 @@ export function MobileEditorShell({
     "cards" | "timeline"
   >(workspacePrefs.uiMode === "pro" ? "timeline" : "cards");
   const [dockSubmenu, setDockSubmenu] = React.useState<"root" | "audio">("root");
+  const [bottomBarCollapsed, setBottomBarCollapsed] = React.useState(false);
+  const [pwaHintDismissed, setPwaHintDismissed] = React.useState(false);
   const isMobileLandscape = useMobileLandscape();
+
+  // Orientation-switch safety: unmount transient sheets/drawers, blur stray inputs & re-measure
+  React.useEffect(() => {
+    setActiveSheet(null);
+    setAddClipSheetOpen(false);
+    setMenuOpen(false);
+    setVoiceRecBarOpen(false);
+    if (
+      typeof document !== "undefined" &&
+      document.activeElement instanceof HTMLElement
+    ) {
+      document.activeElement.blur();
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isMobileLandscape]);
 
   // Keep mobile bottom bar strictly locked on Audio Sub-Bar while ANY audio sheet is open
   React.useEffect(() => {
@@ -832,12 +881,12 @@ export function MobileEditorShell({
     const tabs = workspacePrefs.enabledToolTabs;
     const rootItems = MOBILE_DOCK_ITEMS.filter((tool) => {
       if (tool.id === "bgm") return false; // Nested inside 'เสียง' submenu for compact single-row dock
+      if (tool.id === "ai") return false; // Relocated to Top Bar ✨ icon button
       if (tool.id === "trim") return tabs.trimSpeed;
       if (tool.id === "audio") return tabs.audio || tabs.bgmSfx;
       if (tool.id === "effects") return tabs.colorEffects;
       if (tool.id === "transition") return tabs.transitions;
       if (tool.id === "text") return tabs.text;
-      if (tool.id === "ai") return tabs.aiAssist;
       return true;
     });
     return rootItems.length > 0 ? rootItems : MOBILE_DOCK_ITEMS.slice(0, 5);
@@ -893,6 +942,9 @@ export function MobileEditorShell({
           onAddBgmTrack={onAddBgmTrack}
           onUpdateBgmTrack={onUpdateBgmTrack}
           onDeleteBgmTrack={onDeleteBgmTrack}
+          onSwitchTrackCategory={onSwitchTrackCategory}
+          totalVideoDurationSec={totalVideoDurationSec}
+          previewResetKey={previewResetKey}
           onShowToast={showDockToast}
         />
         {dockToast && (
@@ -909,7 +961,12 @@ export function MobileEditorShell({
   }
 
   return (
-    <div className="lg:hidden min-h-screen bg-[#070B14] flex flex-col pb-24">
+    <div
+      className={cn(
+        "lg:hidden min-h-screen bg-[#070B14] flex flex-col",
+        bottomBarCollapsed ? "pb-10" : "pb-24"
+      )}
+    >
       {/* Hidden file input for mobile clip / image upload */}
       <input
         ref={fileInputRef}
@@ -978,6 +1035,23 @@ export function MobileEditorShell({
             {project.aspectRatio}
           </button>
 
+          {workspacePrefs.enabledToolTabs.aiAssist && (
+            <button
+              type="button"
+              onClick={() => handleOpenToolSheet("ai")}
+              aria-label="ผู้ช่วย AI"
+              title="ผู้ช่วย AI ตัดแต่ง & เจนภาพ"
+              className={cn(
+                "h-8 w-8 rounded-md border flex items-center justify-center cursor-pointer transition-colors",
+                activeSheet === "ai"
+                  ? "border-cyan-400 bg-cyan-600/25 text-cyan-200"
+                  : "border-slate-700 bg-slate-900 text-cyan-300 hover:bg-slate-800"
+              )}
+            >
+              <Sparkles className="h-4 w-4" />
+            </button>
+          )}
+
           <LayoutCustomizerPopover
             prefs={workspacePrefs}
             compact
@@ -1000,9 +1074,13 @@ export function MobileEditorShell({
         </div>
       </header>
 
+      {/* Non-Blocking Top-Docked 2-Slot Task Queue Bar */}
+      <TaskQueueBar />
+
       {/* 2. Sticky Top Preview Player */}
       <div className="sticky top-12 z-20 bg-[#070B14]">
         <PreviewPlayer
+          key={previewResetKey}
           project={project}
           audioAssetMap={audioAssetMap}
           mediaBlobMap={mediaBlobMap}
@@ -1449,6 +1527,7 @@ export function MobileEditorShell({
                   audioAssets={audioAssets}
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
+                  totalVideoDurationSec={totalVideoDurationSec}
                   panelMode="bgm"
                   autoDucking={Boolean(project.autoDucking)}
                   duckingLevel={project.duckingLevel ?? 0.25}
@@ -1456,6 +1535,7 @@ export function MobileEditorShell({
                   onAddBgmTrack={onAddBgmTrack}
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
+                  onSwitchTrackCategory={onSwitchTrackCategory}
                 />
               )}
               {activeSheet === "sfx" && (
@@ -1463,10 +1543,12 @@ export function MobileEditorShell({
                   audioAssets={audioAssets}
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
+                  totalVideoDurationSec={totalVideoDurationSec}
                   panelMode="sfx"
                   onAddBgmTrack={onAddBgmTrack}
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
+                  onSwitchTrackCategory={onSwitchTrackCategory}
                 />
               )}
               {activeSheet === "voice" && (
@@ -1759,6 +1841,7 @@ export function MobileEditorShell({
                     audioAssets={audioAssets}
                     bgmTracks={project.bgmTracks}
                     currentTimeSec={currentTimeSec}
+                    totalVideoDurationSec={totalVideoDurationSec}
                     focusedTrackId={focusedBgmTrackId}
                     panelMode="mixer"
                     autoDucking={Boolean(project.autoDucking)}
@@ -1767,6 +1850,7 @@ export function MobileEditorShell({
                     onAddBgmTrack={onAddBgmTrack}
                     onUpdateBgmTrack={onUpdateBgmTrack}
                     onDeleteBgmTrack={onDeleteBgmTrack}
+                    onSwitchTrackCategory={onSwitchTrackCategory}
                   />
                 </div>
               )}
@@ -1844,12 +1928,40 @@ export function MobileEditorShell({
         </div>
       )}
 
-      {/* 5. Single-Row Slim Horizontally Scrollable Bottom Bar + 1-Level Nested Audio Submenu */}
+      {/* 5. Collapsible Single-Row Slim Bottom Bar + 1-Level Nested Audio Submenu */}
       <nav
         aria-label="เครื่องมือตัดต่อวิดีโอ"
-        className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-800/95 bg-[#0A101E]/98 backdrop-blur-md px-1.5 pt-1 pb-[calc(env(safe-area-inset-bottom)+4px)]"
+        className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-800/95 bg-[#0A101E]/98 backdrop-blur-md px-1.5 pt-0.5 pb-[calc(env(safe-area-inset-bottom)+4px)]"
       >
-        {dockSubmenu === "audio" ? (
+        {/* Compact Collapse / Expand Toggle Pill */}
+        <div className="flex justify-center -mt-3 mb-0.5 pointer-events-none">
+          <button
+            type="button"
+            onClick={() => {
+              if (!bottomBarCollapsed) {
+                setActiveSheet(null);
+                setVoiceRecBarOpen(false);
+              }
+              setBottomBarCollapsed((v) => !v);
+            }}
+            aria-label={bottomBarCollapsed ? "แสดงเครื่องมือ" : "ซ่อนเครื่องมือ"}
+            className="pointer-events-auto h-5 px-2.5 rounded-full border border-slate-700/90 bg-[#0D1426] hover:bg-slate-800 text-[10px] font-medium text-slate-300 inline-flex items-center gap-1 shadow-md cursor-pointer"
+          >
+            {bottomBarCollapsed ? (
+              <>
+                <ChevronUp className="h-3 w-3 text-cyan-400" />
+                <span>เครื่องมือ</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown className="h-3 w-3 text-slate-400" />
+                <span>ซ่อนเครื่องมือ</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {!bottomBarCollapsed && (dockSubmenu === "audio" ? (
           <div className="flex items-center gap-1 overflow-x-auto flex-nowrap">
             <button
               type="button"
@@ -1976,7 +2088,7 @@ export function MobileEditorShell({
               );
             })}
           </div>
-        )}
+        ))}
       </nav>
 
       {/* Dock Feedback Toast (e.g., 0 clips warning) */}
@@ -2116,6 +2228,81 @@ export function MobileEditorShell({
                   </option>
                 ))}
               </select>
+
+              {onBackupToDrive && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={driveBackingUp}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onBackupToDrive();
+                  }}
+                  className="w-full min-h-[38px] text-xs border border-blue-500/35 bg-blue-950/30 hover:bg-blue-900/40 text-blue-200"
+                >
+                  <CloudUpload className="h-3.5 w-3.5 text-cyan-400" />
+                  {driveBackingUp
+                    ? driveBackupStage || "กำลังสำรองลง Drive..."
+                    : "สำรองลง Drive"}
+                </Button>
+              )}
+
+              {/* Storage Guard & Preview Recovery */}
+              <div className="pt-2 space-y-1.5 border-t border-slate-800/80">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <HardDrive className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <span>{storageSummary?.labelThai ?? "กำลังตรวจพื้นที่..."}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {onRequestCleanupOrphans && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 px-2 text-[11px]"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onRequestCleanupOrphans();
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3 text-amber-400" />
+                      ล้างไฟล์ไม่ใช้
+                    </Button>
+                  )}
+                  {onResetPreview && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 px-2 text-[11px]"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onResetPreview();
+                      }}
+                    >
+                      <RefreshCw className="h-3 w-3 text-cyan-400" />
+                      รีเซ็ตพรีวิว
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {!pwaHintDismissed && (
+                <div className="rounded-lg border border-cyan-500/25 bg-cyan-950/20 px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] text-cyan-200/90">
+                  <span>
+                    ติดตั้งเป็นแอปเพื่อซ่อนแถบเบราว์เซอร์และเพิ่มพื้นที่ตัดต่อบนมือถือ
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="ซ่อนคำแนะนำติดตั้งแอป"
+                    onClick={() => setPwaHintDismissed(true)}
+                    className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* App Navigation Links */}

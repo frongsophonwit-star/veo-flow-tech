@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import type {
   AudioAsset,
+  AudioAssetCategory,
   EditorShot,
   EditorTrackAudio,
 } from "@/types/studio";
@@ -34,6 +35,7 @@ interface ShotInspectorProps {
   audioAssets: AudioAsset[];
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
+  totalVideoDurationSec?: number;
   premiereDesktop?: boolean;
   requestedTab?: InspectorTab | null;
   enabledToolTabs?: EnabledToolTabs;
@@ -52,6 +54,10 @@ interface ShotInspectorProps {
     patch: Partial<EditorTrackAudio>
   ) => void;
   onDeleteBgmTrack: (trackId: string) => void;
+  onSwitchTrackCategory?: (
+    track: EditorTrackAudio,
+    nextCategory: AudioAssetCategory
+  ) => void;
 }
 
 const INSPECTOR_TABS: {
@@ -71,6 +77,7 @@ export function ShotInspector({
   audioAssets,
   bgmTracks,
   currentTimeSec = 0,
+  totalVideoDurationSec = 0,
   premiereDesktop = false,
   requestedTab = null,
   enabledToolTabs,
@@ -83,6 +90,7 @@ export function ShotInspector({
   onAddBgmTrack,
   onUpdateBgmTrack,
   onDeleteBgmTrack,
+  onSwitchTrackCategory,
 }: ShotInspectorProps) {
   const [activeTab, setActiveTab] = React.useState<InspectorTab>("trim");
   const [audioSubTab, setAudioSubTab] = React.useState<"shot" | "bgm">("shot");
@@ -245,12 +253,14 @@ export function ShotInspector({
                 audioAssets={audioAssets}
                 bgmTracks={bgmTracks}
                 currentTimeSec={currentTimeSec}
+                totalVideoDurationSec={totalVideoDurationSec}
                 autoDucking={autoDucking}
                 duckingLevel={duckingLevel}
                 onUpdateAutoDucking={onUpdateAutoDucking}
                 onAddBgmTrack={onAddBgmTrack}
                 onUpdateBgmTrack={onUpdateBgmTrack}
                 onDeleteBgmTrack={onDeleteBgmTrack}
+                onSwitchTrackCategory={onSwitchTrackCategory}
               />
             )}
           </div>

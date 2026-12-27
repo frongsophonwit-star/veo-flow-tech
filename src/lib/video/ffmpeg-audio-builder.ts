@@ -7,6 +7,7 @@ export interface AudioOverlayMixSpec {
   volume: number;
   loop?: boolean;
   loopTargetDurationSec?: number;
+  fadeOutSec?: number;
 }
 
 export interface VoiceDuckingRange {
@@ -140,6 +141,18 @@ export function buildFinalAudioMixArgs(params: {
           ov.trimEndSec !== undefined ? `:end=${ov.trimEndSec.toFixed(3)}` : "";
         chain.push(`atrim=start=${ov.trimStartSec.toFixed(3)}${endPart}`);
         chain.push("asetpts=PTS-STARTPTS");
+        if (
+          ov.fadeOutSec &&
+          ov.fadeOutSec > 0.05 &&
+          ov.trimEndSec !== undefined
+        ) {
+          const clipDur = Math.max(0.2, ov.trimEndSec - ov.trimStartSec);
+          const fadeDur = Math.min(ov.fadeOutSec, clipDur / 2);
+          const fadeStart = Math.max(0, clipDur - fadeDur);
+          chain.push(
+            `afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeDur.toFixed(3)}`
+          );
+        }
       }
 
       chain.push(
@@ -170,7 +183,7 @@ export function buildFinalAudioMixArgs(params: {
     });
 
     filterParts.push(
-      `${audioMixLabels.join("")}amix=inputs=${audioMixLabels.length}:duration=first:dropout_transition=0:normalize=0[aout]`
+      `${audioMixLabels.join("")}amix=inputs=${audioMixLabels.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
     );
   }
 

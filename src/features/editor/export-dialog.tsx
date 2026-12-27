@@ -10,6 +10,7 @@ import {
   Loader2,
   Lock,
   LogIn,
+  Share2,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -90,7 +91,9 @@ export function ExportDialog({
   const [stageText, setStageText] = React.useState("");
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [downloadUrl, setDownloadUrl] = React.useState<string | null>(null);
+  const [outputBlob, setOutputBlob] = React.useState<Blob | null>(null);
   const [outputSizeBytes, setOutputSizeBytes] = React.useState<number>(0);
+  const [shareNotice, setShareNotice] = React.useState<string | null>(null);
 
   const abortControllerRef = React.useRef<AbortController | null>(null);
 
@@ -133,7 +136,9 @@ export function ExportDialog({
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
+      setOutputBlob(null);
       setOutputSizeBytes(0);
+      setShareNotice(null);
     }
   }, [open]);
 
@@ -147,7 +152,9 @@ export function ExportDialog({
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
+    setOutputBlob(null);
     setOutputSizeBytes(0);
+    setShareNotice(null);
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -185,6 +192,7 @@ export function ExportDialog({
 
       const url = URL.createObjectURL(mp4Blob);
       setDownloadUrl(url);
+      setOutputBlob(mp4Blob);
       setOutputSizeBytes(mp4Blob.size);
     } catch (err) {
       const msg =
@@ -207,6 +215,44 @@ export function ExportDialog({
   const safeFilename = `${(project.name || "veo-flow-export")
     .replace(/[\\/:*?"<>|]+/g, "_")
     .trim()}_${resolution}_${fps}fps.mp4`;
+
+  const mp4ShareFile = React.useMemo(() => {
+    if (!outputBlob || typeof File === "undefined") return null;
+    try {
+      return new File([outputBlob], safeFilename, { type: "video/mp4" });
+    } catch {
+      return null;
+    }
+  }, [outputBlob, safeFilename]);
+
+  const canWebShareFile = React.useMemo(() => {
+    if (!mp4ShareFile || typeof navigator === "undefined") return false;
+    try {
+      return Boolean(navigator.canShare?.({ files: [mp4ShareFile] }));
+    } catch {
+      return false;
+    }
+  }, [mp4ShareFile]);
+
+  const handleWebShare = async () => {
+    if (!mp4ShareFile || typeof navigator === "undefined" || !navigator.share) {
+      return;
+    }
+    setShareNotice(null);
+    try {
+      await navigator.share({
+        title: project.name || "VEO FLOW TECH Video",
+        files: [mp4ShareFile],
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return; // User cancelled share sheet cleanly
+      }
+      setShareNotice(
+        "ไม่สามารถเปิดหน้าต่างแชร์ได้ กรุณาใช้ปุ่มดาวน์โหลด MP4 แทน"
+      );
+    }
+  };
 
   return (
     <div
@@ -496,25 +542,42 @@ export function ExportDialog({
             </div>
           )}
 
-          {/* Ready Download Box */}
+          {/* Ready Download & Web Share Box */}
           {downloadUrl && (
-            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-emerald-200">
-                  ไฟล์ MP4 พร้อมดาวน์โหลดแล้ว!
-                </p>
-                <p className="text-[11px] font-mono text-emerald-300/80">
-                  {safeFilename} · {(outputSizeBytes / (1024 * 1024)).toFixed(2)} MB
-                </p>
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/20 p-3.5 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-200">
+                    ไฟล์ MP4 พร้อมดาวน์โหลดแล้ว!
+                  </p>
+                  <p className="text-[11px] font-mono text-emerald-300/80 truncate">
+                    {safeFilename} · {(outputSizeBytes / (1024 * 1024)).toFixed(2)} MB
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                  {canWebShareFile && (
+                    <Button
+                      type="button"
+                      onClick={() => void handleWebShare()}
+                      className="min-h-10 px-3 text-xs font-semibold bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white"
+                    >
+                      <Share2 className="h-4 w-4" />
+                      แชร์คลิปทันที (TikTok / LINE)
+                    </Button>
+                  )}
+                  <a
+                    href={downloadUrl}
+                    download={safeFilename}
+                    className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-950/50 text-xs font-medium px-3 min-h-10 w-full sm:w-auto transition-all"
+                  >
+                    <Download className="h-4 w-4" />
+                    ดาวน์โหลด MP4
+                  </a>
+                </div>
               </div>
-              <a
-                href={downloadUrl}
-                download={safeFilename}
-                className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-950/50 text-xs font-medium px-3 min-h-10 w-full sm:w-auto transition-all"
-              >
-                <Download className="h-4 w-4" />
-                ดาวน์โหลด .mp4
-              </a>
+              {shareNotice && (
+                <p className="text-[11px] text-amber-300">{shareNotice}</p>
+              )}
             </div>
           )}
         </div>

@@ -280,6 +280,7 @@ export interface EditorTrackAudio {
   volume: number; // 0 - 2
   muted: boolean;
   loop?: boolean; // seamless loop across duration (default false)
+  fadeOutSec?: number; // smooth ending fade-out duration in seconds (default 0)
 }
 
 export interface EditorProject {

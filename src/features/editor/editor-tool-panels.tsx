@@ -45,8 +45,11 @@ import {
   type AddAudioTrackOptions,
 } from "@/features/audio/sound-catalog-browser";
 import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
+import { NumericInput } from "./numeric-input";
+import { computeFitAudioToVideo } from "@/lib/video/editor-math";
 import type {
   AudioAsset,
+  AudioAssetCategory,
   EditorShot,
   EditorTrackAudio,
   ShotFrameFit,
@@ -193,14 +196,14 @@ export function TrimSpeedPanel({
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>จุดเริ่มต้น</span>
             <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step={0.1}
+              <NumericInput
+                ariaLabel="จุดเริ่มต้น (วินาที)"
+                value={trimStartSec}
                 min={0}
                 max={Math.max(0, trimEndSec - 0.2)}
-                value={Number(trimStartSec.toFixed(1))}
-                onChange={(e) => clampTrimStart(parseFloat(e.target.value) || 0)}
-                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
+                decimals={1}
+                onCommit={(val) => clampTrimStart(val)}
+                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               <span>วิ</span>
             </div>
@@ -220,16 +223,14 @@ export function TrimSpeedPanel({
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>จุดสิ้นสุด</span>
             <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step={0.1}
+              <NumericInput
+                ariaLabel="จุดสิ้นสุด (วินาที)"
+                value={trimEndSec}
                 min={Math.min(sourceDurationSec, trimStartSec + 0.2)}
                 max={sourceDurationSec}
-                value={Number(trimEndSec.toFixed(1))}
-                onChange={(e) =>
-                  clampTrimEnd(parseFloat(e.target.value) || sourceDurationSec)
-                }
-                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100"
+                decimals={1}
+                onCommit={(val) => clampTrimEnd(val)}
+                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
               />
               <span>วิ</span>
             </div>
@@ -1246,6 +1247,7 @@ export function BgmSfxPanel({
   audioAssets,
   bgmTracks,
   currentTimeSec = 0,
+  totalVideoDurationSec = 0,
   focusedTrackId = null,
   panelMode = "all",
   autoDucking = false,
@@ -1254,10 +1256,12 @@ export function BgmSfxPanel({
   onAddBgmTrack,
   onUpdateBgmTrack,
   onDeleteBgmTrack,
+  onSwitchTrackCategory,
 }: {
   audioAssets: AudioAsset[];
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
+  totalVideoDurationSec?: number;
   focusedTrackId?: string | null;
   panelMode?: "all" | "bgm" | "sfx" | "mixer";
   autoDucking?: boolean;
@@ -1269,6 +1273,10 @@ export function BgmSfxPanel({
   onAddBgmTrack: (audioAsset: AudioAsset, options?: AddAudioTrackOptions) => void;
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
   onDeleteBgmTrack: (trackId: string) => void;
+  onSwitchTrackCategory?: (
+    track: EditorTrackAudio,
+    nextCategory: AudioAssetCategory
+  ) => void;
 }) {
   const [pendingDeleteTrackId, setPendingDeleteTrackId] = React.useState<
     string | null
@@ -1396,12 +1404,19 @@ export function BgmSfxPanel({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-100 truncate">
+                      <p
+                        title={asset?.name ?? "ไม่พบไฟล์เสียง"}
+                        className="text-xs font-semibold text-slate-100 truncate"
+                      >
                         {asset?.name ?? "ไม่พบไฟล์เสียง"}
                       </p>
                       <p className="text-[11px] font-mono text-slate-400">
                         {track.trackType.toUpperCase()} · เริ่มที่{" "}
-                        {track.startTimeSec.toFixed(1)} วิ
+                        {track.startTimeSec.toFixed(1)} วิ · ยาว{" "}
+                        {Math.max(0.1, track.trimEndSec - track.trimStartSec).toFixed(1)} วิ
+                        {track.fadeOutSec && track.fadeOutSec > 0
+                          ? ` · เฟดจบ ${track.fadeOutSec.toFixed(1)} วิ`
+                          : ""}
                         {track.loop ? " · วนลูปเต็มคลิป" : ""}
                       </p>
                     </div>
@@ -1451,20 +1466,17 @@ export function BgmSfxPanel({
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <label className="space-y-1">
                       <span className="text-[11px] text-slate-400">เริ่มที่ (วิ)</span>
-                      <input
-                        type="number"
-                        step={0.1}
+                      <NumericInput
+                        ariaLabel="เวลาเริ่มต้นแทร็กเสียง (วินาที)"
+                        value={track.startTimeSec}
                         min={0}
-                        value={Number(track.startTimeSec.toFixed(1))}
-                        onChange={(e) =>
+                        decimals={1}
+                        onCommit={(val) =>
                           onUpdateBgmTrack(track.id, {
-                            startTimeSec: Math.max(
-                              0,
-                              parseFloat(e.target.value) || 0
-                            ),
+                            startTimeSec: val,
                           })
                         }
-                        className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2 font-mono text-xs text-slate-100"
+                        className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2 font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                       />
                     </label>
                     <label className="space-y-1">
@@ -1486,6 +1498,82 @@ export function BgmSfxPanel({
                       />
                     </label>
                   </div>
+
+                  {/* 1-Tap Fit Audio to Video + 2s Fade Out */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={totalVideoDurationSec <= 0}
+                      title={
+                        totalVideoDurationSec <= 0
+                          ? "กรุณาเพิ่มคลิปวิดีโอหรือภาพก่อนตัดเสียงให้พอดีคลิป"
+                          : "ตัดความยาวเสียงให้พอดีกับคลิปและใส่เฟดจบอัตโนมัติ"
+                      }
+                      onClick={() => {
+                        const fitted = computeFitAudioToVideo({
+                          trackStartTimeSec: track.startTimeSec,
+                          trackTrimStartSec: track.trimStartSec,
+                          totalVideoDurationSec,
+                        });
+                        onUpdateBgmTrack(track.id, {
+                          loop: false,
+                          trimEndSec: fitted.trimEndSec,
+                          fadeOutSec: fitted.fadeOutSec,
+                        });
+                      }}
+                      className="h-8 px-2.5 text-[11px] bg-emerald-950/50 hover:bg-emerald-900/50 border border-emerald-500/35 text-emerald-200 disabled:opacity-45"
+                    >
+                      <Scissors className="h-3 w-3 text-emerald-400" />
+                      ตัดเสียงพอดีคลิป + เฟดจบ 2 วิ
+                    </Button>
+                    {totalVideoDurationSec <= 0 && (
+                      <span className="text-[10px] text-slate-500">
+                        เพิ่มคลิปวิดีโอก่อนใช้งาน
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 1-Tap Track Category Switch (A1 Voice <-> A2 BGM <-> A3 SFX) */}
+                  {onSwitchTrackCategory && (
+                    <div className="space-y-1 pt-1 border-t border-slate-800/70">
+                      <span className="text-[10px] text-slate-400">
+                        ย้ายประเภทแทร็กเสียง
+                      </span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            { id: "voice", label: "เสียงพากย์ (A1)" },
+                            { id: "bgm", label: "BGM (A2)" },
+                            { id: "sfx", label: "SFX (A3)" },
+                          ] as { id: AudioAssetCategory; label: string }[]
+                        ).map((cat) => {
+                          const isCurrent =
+                            (cat.id === "bgm" && track.trackType === "bgm") ||
+                            (cat.id === "sfx" && track.trackType === "sfx");
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              disabled={isCurrent}
+                              onClick={() =>
+                                onSwitchTrackCategory(track, cat.id)
+                              }
+                              className={cn(
+                                "h-7 rounded-md border text-[10px] font-medium transition-colors cursor-pointer disabled:cursor-default",
+                                isCurrent
+                                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                                  : "border-slate-700 bg-slate-900/80 text-slate-300 hover:border-cyan-500/50 hover:text-white"
+                              )}
+                            >
+                              {cat.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -1025,6 +1025,10 @@ class LocalVideoRenderEngine {
           volume: Math.min(2, Math.max(0, track.volume)),
           loop: isLoop,
           loopTargetDurationSec: loopTargetDur,
+          fadeOutSec:
+            !isLoop && track.fadeOutSec && track.fadeOutSec > 0
+              ? track.fadeOutSec
+              : undefined,
         });
       }
 

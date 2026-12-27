@@ -18,10 +18,12 @@ import {
 import { computeVoiceOffsetForShot } from "@/lib/audio/audio-sync";
 import type {
   AudioAsset,
+  AudioAssetCategory,
   EditorProject,
   EditorShot,
   EditorTrackAudio,
 } from "@/types/studio";
+import { TaskQueueBar } from "./task-queue-bar";
 import type { EditorAudioMixerState } from "@/lib/audio/mixer-state";
 import type { AddAudioTrackOptions } from "@/features/audio/sound-catalog-browser";
 import type { TimelineFocusSignal } from "./timeline-panel";
@@ -82,6 +84,12 @@ interface MobileLandscapeShellProps {
   onAddBgmTrack: (audioAsset: AudioAsset, options?: AddAudioTrackOptions) => void;
   onUpdateBgmTrack: (trackId: string, patch: Partial<EditorTrackAudio>) => void;
   onDeleteBgmTrack: (trackId: string) => void;
+  onSwitchTrackCategory?: (
+    track: EditorTrackAudio,
+    nextCategory: AudioAssetCategory
+  ) => void;
+  totalVideoDurationSec?: number;
+  previewResetKey?: number;
   onShowToast: (msg: string) => void;
 }
 
@@ -109,6 +117,9 @@ export function MobileLandscapeShell({
   onAddBgmTrack,
   onUpdateBgmTrack,
   onDeleteBgmTrack,
+  onSwitchTrackCategory,
+  totalVideoDurationSec = 0,
+  previewResetKey = 0,
   onShowToast,
 }: MobileLandscapeShellProps) {
   const [activeTab, setActiveTab] = React.useState<LandscapeToolTab>("trim");
@@ -178,6 +189,9 @@ export function MobileLandscapeShell({
         </div>
       </header>
 
+      {/* Non-Blocking Top-Docked 2-Slot Task Queue Bar */}
+      <TaskQueueBar />
+
       {/* 2. Upper Row (~52% height): Top-Left Preview + Top-Right Side Tool Panel */}
       <div className="h-[52%] min-h-0 flex border-b border-slate-800/90 overflow-hidden">
         {/* Top-Left: Always-Visible Video Preview + Compact 1-Row Transport */}
@@ -189,6 +203,7 @@ export function MobileLandscapeShell({
         >
           <div className="flex-1 min-h-0 flex items-center justify-center p-1 overflow-hidden">
             <PreviewPlayer
+              key={previewResetKey}
               project={project}
               audioAssetMap={audioAssetMap}
               mediaBlobMap={mediaBlobMap}
@@ -257,9 +272,11 @@ export function MobileLandscapeShell({
                   audioAssets={audioAssets}
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
+                  totalVideoDurationSec={totalVideoDurationSec}
                   onAddBgmTrack={onAddBgmTrack}
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
+                  onSwitchTrackCategory={onSwitchTrackCategory}
                 />
               )}
 

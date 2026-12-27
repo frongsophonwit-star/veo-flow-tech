@@ -582,7 +582,10 @@ export function MobileTimeline({
                         className="absolute top-0.5 bottom-0.5 rounded-md border border-blue-400/60 bg-blue-600/40 px-2 flex items-center gap-1 text-[10px] text-blue-100 truncate cursor-pointer"
                       >
                         <Mic className="h-3 w-3 shrink-0" />
-                        <span className="truncate">
+                        <span
+                          title={voiceAsset?.name ?? "เสียงพากย์"}
+                          className="truncate max-w-[140px]"
+                        >
                           {voiceAsset?.name ?? "เสียงพากย์"}
                         </span>
                       </button>
@@ -632,7 +635,12 @@ export function MobileTimeline({
                         ) : (
                           <Music className="h-3 w-3 shrink-0" />
                         )}
-                        <span className="truncate">{item.label}</span>
+                        <span
+                          title={item.label}
+                          className="truncate max-w-[140px]"
+                        >
+                          {item.label}
+                        </span>
                       </button>
                     );
                   })}
