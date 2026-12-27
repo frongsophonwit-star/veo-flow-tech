@@ -7,9 +7,11 @@ import { useLiveQuery } from "dexie-react-hooks";
 import {
   AudioLines,
   Check,
+  CloudUpload,
   Download,
   HelpCircle,
   LayoutGrid,
+  Loader2,
   Menu,
   Mic,
   Music,
@@ -21,6 +23,11 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { requestGoogleDriveAccessToken } from "@/lib/drive/drive-auth";
+import {
+  backupProjectToDrive,
+  DriveAuthExpiredError,
+} from "@/lib/drive/drive-sync";
 import { NAV_ITEMS } from "@/components/layout/nav-items";
 import { useLanguage } from "@/lib/i18n/language-context";
 import {
@@ -199,6 +206,44 @@ export function EditorView() {
   );
   const [editorMode, setEditorMode] = React.useState<EditorMode>("timeline");
   const [desktopMenuOpen, setDesktopMenuOpen] = React.useState(false);
+  const [driveBackingUp, setDriveBackingUp] = React.useState(false);
+  const [driveBackupStage, setDriveBackupStage] = React.useState("");
+  const [driveToast, setDriveToast] = React.useState<string | null>(null);
+
+  const showDriveToast = React.useCallback((msg: string) => {
+    setDriveToast(msg);
+    window.setTimeout(() => {
+      setDriveToast((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  }, []);
+
+  const handleBackupCurrentProjectToDrive = React.useCallback(async () => {
+    if (!activeProjectId || driveBackingUp) return;
+    setDriveBackingUp(true);
+    setDriveBackupStage("กำลังเชื่อมต่อ Google Drive...");
+    try {
+      const token = await requestGoogleDriveAccessToken(false);
+      await backupProjectToDrive(activeProjectId, token, (_pct, stage) => {
+        setDriveBackupStage(stage);
+      });
+      showDriveToast("สำรองโปรเจกต์ลง Google Drive เรียบร้อยแล้ว");
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        showDriveToast(
+          "สิทธิ์ Google Drive หมดอายุ กรุณากดสำรองลง Drive อีกครั้งเพื่อเชื่อมต่อใหม่"
+        );
+      } else {
+        showDriveToast(
+          err instanceof Error
+            ? err.message
+            : "ไม่สามารถสำรองโปรเจกต์ลง Google Drive ได้"
+        );
+      }
+    } finally {
+      setDriveBackingUp(false);
+      setDriveBackupStage("");
+    }
+  }, [activeProjectId, driveBackingUp, showDriveToast]);
   const [easyInspectorOpen, setEasyInspectorOpen] = React.useState(false);
   const [shortcutsModalOpen, setShortcutsModalOpen] = React.useState(false);
   const [focusedTrack, setFocusedTrack] = React.useState<TimelineTrackId>("v1");
@@ -1748,6 +1793,25 @@ export function EditorView() {
               </button>
             </div>
 
+            <button
+              type="button"
+              disabled={driveBackingUp}
+              onClick={() => void handleBackupCurrentProjectToDrive()}
+              title="สำรองโปรเจกต์ลง Google Drive ส่วนตัว"
+              className="h-7 px-2.5 rounded-md border border-blue-500/35 bg-blue-950/35 hover:bg-blue-900/45 text-xs font-medium text-blue-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+            >
+              {driveBackingUp ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5 text-cyan-400" />
+              )}
+              <span className="max-w-[140px] truncate">
+                {driveBackingUp
+                  ? driveBackupStage || "กำลังสำรอง..."
+                  : "สำรองลง Drive"}
+              </span>
+            </button>
+
             <span
               className="hidden xl:inline-flex items-center gap-1 rounded-full border border-[#242933] bg-[#161920] px-2 py-0.5 text-[10px] text-slate-400 shrink-0"
             >
@@ -1996,6 +2060,7 @@ export function EditorView() {
               selectedShotId={selectedShotId}
               selectedTrackId={selectedTrackId}
               audioAssetMap={audioAssetMap}
+              mediaBlobMap={mediaBlobMap}
               currentTimeSec={currentTimeSec}
               isPlaying={isPlaying}
               audioMixer={audioMixer}
@@ -2130,6 +2195,25 @@ export function EditorView() {
                     )}
                   </div>
                 </div>
+                <p className="text-[11px] text-slate-500">
+                  โปรเจกต์เก็บในเครื่องนี้เป็นหลัก · สามารถสำรองและดึงข้ามเครื่องฟรีผ่าน Google Drive ส่วนตัวของคุณ
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={driveBackingUp}
+                  onClick={() => {
+                    setDesktopMenuOpen(false);
+                    void handleBackupCurrentProjectToDrive();
+                  }}
+                  className="w-full h-8 text-xs border border-blue-500/35 bg-blue-950/30 hover:bg-blue-900/40 text-blue-200"
+                >
+                  <CloudUpload className="h-3.5 w-3.5 text-cyan-400" />
+                  {driveBackingUp
+                    ? driveBackupStage || "กำลังสำรองลง Drive..."
+                    : "สำรองลง Drive (Google Drive ส่วนตัว)"}
+                </Button>
 
                 <select
                   aria-label="สลับโปรเจกต์ตัดต่อ"
@@ -2237,6 +2321,16 @@ export function EditorView() {
         onApplyAllSeams={handleApplyTransitionToAllSeams}
         onPreviewSeam={handlePreviewSeam}
       />
+
+      {driveToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-md rounded-2xl border border-cyan-500/40 bg-[#0B1222]/95 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-cyan-100 shadow-2xl text-center"
+        >
+          {driveToast}
+        </div>
+      )}
     </>
   );
 }

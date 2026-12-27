@@ -8,11 +8,13 @@ import {
   AlertTriangle,
   ChevronRight,
   Clock,
+  CloudDownload,
   Film,
   LogIn,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { DriveRestoreModal } from "./drive-restore-modal";
 import {
   createEditorProject,
   db,
@@ -65,6 +67,7 @@ export function DashboardView() {
   const [showRecoveryAction, setShowRecoveryAction] = React.useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = React.useState(false);
   const [resettingCache, setResettingCache] = React.useState(false);
+  const [driveModalOpen, setDriveModalOpen] = React.useState(false);
 
   const showToast = React.useCallback((msg: string) => {
     setToastMessage(msg);
@@ -238,16 +241,33 @@ export function DashboardView() {
 
       {/* Recent Projects */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <h2 className="text-sm sm:text-base font-semibold text-slate-100">
-            โปรเจกต์ล่าสุด
-          </h2>
-          <Link
-            href="/editor"
-            className="text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
-          >
-            เปิดหน้าตัดต่อ →
-          </Link>
+        <div className="space-y-1 px-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm sm:text-base font-semibold text-slate-100">
+              โปรเจกต์ล่าสุด
+            </h2>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setDriveModalOpen(true)}
+                className="h-8 px-2.5 text-xs border border-blue-500/35 bg-blue-950/30 hover:bg-blue-900/40 text-blue-200"
+              >
+                <CloudDownload className="h-3.5 w-3.5 text-cyan-400" />
+                ดึงจาก Google Drive
+              </Button>
+              <Link
+                href="/editor"
+                className="text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors"
+              >
+                เปิดหน้าตัดต่อ →
+              </Link>
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            โปรเจกต์เก็บในเครื่องนี้เป็นหลัก · สามารถสำรองและดึงข้ามเครื่องฟรีผ่าน Google Drive ส่วนตัวของคุณ
+          </p>
         </div>
 
         {!recentEditorProjects || recentEditorProjects.length === 0 ? (
@@ -323,6 +343,17 @@ export function DashboardView() {
         loading={resettingCache}
         onConfirm={() => void handleClearStuckCache()}
         onCancel={() => setConfirmResetOpen(false)}
+      />
+
+      {/* Personal Google Drive Restore Modal / Bottom Sheet */}
+      <DriveRestoreModal
+        open={driveModalOpen}
+        onClose={() => setDriveModalOpen(false)}
+        onRestored={() => {
+          setDriveModalOpen(false);
+          showToast("ดึงโปรเจกต์จาก Google Drive ลงเครื่องแล้ว");
+          router.push("/editor");
+        }}
       />
     </div>
   );

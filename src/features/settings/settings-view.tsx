@@ -4,10 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { useLiveQuery } from "dexie-react-hooks";
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronDown,
+  ClipboardPaste,
   Cpu,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   HardDrive,
@@ -32,6 +36,11 @@ import {
   getByokKeys,
   saveByokKeys,
 } from "@/lib/ai/byok-storage";
+import {
+  GEMINI_AI_STUDIO_APIKEY_URL,
+  sanitizeApiKeyInput,
+  validateGeminiApiKey,
+} from "@/lib/ai/byok-validation";
 import {
   formatBytes,
   useStorageEstimate,
@@ -83,7 +92,10 @@ export function SettingsView() {
   const [byokFalKey, setByokFalKey] = React.useState("");
   const [showGeminiKey, setShowGeminiKey] = React.useState(false);
   const [showFalKey, setShowFalKey] = React.useState(false);
-  const [byokSavedNotice, setByokSavedNotice] = React.useState<string | null>(null);
+  const [byokSavedNotice, setByokSavedNotice] = React.useState<{
+    type: "success" | "warning";
+    message: string;
+  } | null>(null);
   const { user, entitlements, signOut } = useAuth();
   const isOwner = user?.role === "owner";
   const storage = useStorageEstimate();
@@ -220,14 +232,69 @@ export function SettingsView() {
     }
   };
 
+  const geminiKeyValidation = React.useMemo(
+    () => validateGeminiApiKey(byokGeminiKey),
+    [byokGeminiKey]
+  );
+  const isGeminiKeyInvalid =
+    geminiKeyValidation.cleaned.length > 0 && !geminiKeyValidation.valid;
+
+  const showByokNotice = (type: "success" | "warning", message: string) => {
+    setByokSavedNotice({ type, message });
+    window.setTimeout(() => setByokSavedNotice(null), 3200);
+  };
+
+  const handlePasteByokClipboard = async (target: "gemini" | "fal") => {
+    try {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.clipboard ||
+        typeof navigator.clipboard.readText !== "function"
+      ) {
+        showByokNotice(
+          "warning",
+          "ไม่สามารถอ่านคลิปบอร์ดได้ กรุณาแตะค้างในช่องแล้วกดวางเอง"
+        );
+        return;
+      }
+
+      const rawText = await navigator.clipboard.readText();
+      const cleaned = sanitizeApiKeyInput(rawText);
+      if (!cleaned) {
+        showByokNotice(
+          "warning",
+          "ไม่สามารถอ่านคลิปบอร์ดได้ กรุณาแตะค้างในช่องแล้วกดวางเอง"
+        );
+        return;
+      }
+
+      if (target === "gemini") {
+        setByokGeminiKey(validateGeminiApiKey(cleaned).cleaned);
+      } else {
+        setByokFalKey(cleaned);
+      }
+      showByokNotice("success", "วางคีย์จากคลิปบอร์ดแล้ว");
+    } catch {
+      showByokNotice(
+        "warning",
+        "ไม่สามารถอ่านคลิปบอร์ดได้ กรุณาแตะค้างในช่องแล้วกดวางเอง"
+      );
+    }
+  };
+
   const handleSaveByok = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGeminiKeyInvalid) {
+      return;
+    }
     saveByokKeys(
-      { geminiKey: byokGeminiKey, falKey: byokFalKey },
+      {
+        geminiKey: geminiKeyValidation.cleaned,
+        falKey: sanitizeApiKeyInput(byokFalKey),
+      },
       user?.uid ?? null
     );
-    setByokSavedNotice("บันทึก API Key เรียบร้อยแล้ว");
-    window.setTimeout(() => setByokSavedNotice(null), 2800);
+    showByokNotice("success", "บันทึก API Key เรียบร้อยแล้ว");
   };
 
   const handleClearByok = () => {
@@ -235,8 +302,7 @@ export function SettingsView() {
     setByokGeminiKey("");
     setByokFalKey("");
     setConfirmClearByok(false);
-    setByokSavedNotice("ล้างคีย์ส่วนตัวออกจากอุปกรณ์นี้แล้ว");
-    window.setTimeout(() => setByokSavedNotice(null), 2800);
+    showByokNotice("success", "ล้างคีย์ส่วนตัวออกจากอุปกรณ์นี้แล้ว");
   };
 
   const hasAnyByok = Boolean(byokGeminiKey.trim() || byokFalKey.trim());
@@ -445,37 +511,92 @@ export function SettingsView() {
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSaveByok} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="byok-gemini-key"
-                  className="text-xs font-medium text-slate-300"
-                >
-                  Gemini API Key (สำหรับผู้ช่วย AI และเจนภาพ)
-                </label>
-                <div className="relative">
-                  <input
-                    id="byok-gemini-key"
-                    type={showGeminiKey ? "text" : "password"}
-                    autoComplete="off"
-                    value={byokGeminiKey}
-                    onChange={(e) => setByokGeminiKey(e.target.value)}
-                    placeholder="AIza..."
-                    className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 pl-3 pr-9 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowGeminiKey((v) => !v)}
-                    aria-label={showGeminiKey ? "ซ่อนคีย์ Gemini" : "แสดงคีย์ Gemini"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="byok-gemini-key"
+                    className="text-xs font-medium text-slate-300"
                   >
-                    {showGeminiKey ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
+                    Gemini API Key (สำหรับผู้ช่วย AI และเจนภาพ)
+                  </label>
+                  <span className="text-[11px] text-cyan-200/90">
+                    1. กดรับคีย์ฟรีแล้วคัดลอก → 2. กลับมาแตะวางจากคลิปบอร์ด
+                  </span>
                 </div>
+
+                <a
+                  href={GEMINI_AI_STUDIO_APIKEY_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 px-4 text-xs sm:text-sm font-medium text-cyan-200 transition-colors"
+                >
+                  <span>รับคีย์ฟรี (Google AI Studio) ↗</span>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                </a>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      id="byok-gemini-key"
+                      type={showGeminiKey ? "text" : "password"}
+                      autoComplete="off"
+                      value={byokGeminiKey}
+                      onChange={(e) => setByokGeminiKey(e.target.value)}
+                      placeholder="AIza..."
+                      aria-invalid={isGeminiKeyInvalid}
+                      className={`w-full min-h-[44px] rounded-lg border bg-slate-950/90 pl-3 pr-10 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 ${
+                        isGeminiKeyInvalid
+                          ? "border-amber-500/70 focus:ring-amber-500"
+                          : geminiKeyValidation.valid
+                            ? "border-emerald-500/60 focus:ring-emerald-500"
+                            : "border-slate-700 focus:ring-cyan-500"
+                      }`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowGeminiKey((v) => !v)}
+                      aria-label={showGeminiKey ? "ซ่อนคีย์ Gemini" : "แสดงคีย์ Gemini"}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      {showGeminiKey ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handlePasteByokClipboard("gemini")}
+                    className="min-h-[44px] shrink-0"
+                  >
+                    <ClipboardPaste className="h-4 w-4 text-cyan-400" />
+                    วางจากคลิปบอร์ด
+                  </Button>
+                </div>
+
+                {geminiKeyValidation.messageThai && (
+                  <div
+                    className={`inline-flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-xs ${
+                      geminiKeyValidation.valid
+                        ? "bg-emerald-950/40 border border-emerald-500/35 text-emerald-300"
+                        : "bg-amber-950/40 border border-amber-500/35 text-amber-300"
+                    }`}
+                  >
+                    {geminiKeyValidation.valid ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      {geminiKeyValidation.valid
+                        ? `✓ ${geminiKeyValidation.messageThai}`
+                        : geminiKeyValidation.messageThai}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -485,28 +606,39 @@ export function SettingsView() {
                 >
                   fal.ai API Key (สำหรับสร้างวิดีโอ AI)
                 </label>
-                <div className="relative">
-                  <input
-                    id="byok-fal-key"
-                    type={showFalKey ? "text" : "password"}
-                    autoComplete="off"
-                    value={byokFalKey}
-                    onChange={(e) => setByokFalKey(e.target.value)}
-                    placeholder="fal_..."
-                    className="w-full h-10 rounded-lg border border-slate-700 bg-slate-950/90 pl-3 pr-9 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                  />
-                  <button
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      id="byok-fal-key"
+                      type={showFalKey ? "text" : "password"}
+                      autoComplete="off"
+                      value={byokFalKey}
+                      onChange={(e) => setByokFalKey(e.target.value)}
+                      placeholder="fal_..."
+                      className="w-full min-h-[44px] rounded-lg border border-slate-700 bg-slate-950/90 pl-3 pr-10 text-sm font-mono text-slate-100 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowFalKey((v) => !v)}
+                      aria-label={showFalKey ? "ซ่อนคีย์ fal.ai" : "แสดงคีย์ fal.ai"}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      {showFalKey ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                  <Button
                     type="button"
-                    onClick={() => setShowFalKey((v) => !v)}
-                    aria-label={showFalKey ? "ซ่อนคีย์ fal.ai" : "แสดงคีย์ fal.ai"}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    variant="outline"
+                    onClick={() => void handlePasteByokClipboard("fal")}
+                    className="min-h-[44px] shrink-0"
                   >
-                    {showFalKey ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
+                    <ClipboardPaste className="h-4 w-4 text-slate-400" />
+                    วางจากคลิปบอร์ด
+                  </Button>
                 </div>
               </div>
             </div>
@@ -520,7 +652,7 @@ export function SettingsView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <Button type="submit" size="sm">
+              <Button type="submit" size="sm" disabled={isGeminiKeyInvalid}>
                 <Save className="h-4 w-4" />
                 บันทึกคีย์
               </Button>
@@ -535,9 +667,19 @@ export function SettingsView() {
                 ล้างคีย์
               </Button>
               {byokSavedNotice && (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
-                  <Check className="h-3.5 w-3.5" />
-                  {byokSavedNotice}
+                <span
+                  className={`inline-flex items-center gap-1 text-xs ${
+                    byokSavedNotice.type === "success"
+                      ? "text-emerald-400"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {byokSavedNotice.type === "success" ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  )}
+                  {byokSavedNotice.message}
                 </span>
               )}
             </div>

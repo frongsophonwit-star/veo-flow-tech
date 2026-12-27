@@ -6,6 +6,7 @@ import {
   clearByokPromptDismissal,
   setActiveByokUid,
 } from "@/lib/ai/byok-storage";
+import { clearDriveAccessToken } from "@/lib/drive/drive-auth";
 import {
   getAuth,
   GoogleAuthProvider,
@@ -102,6 +103,7 @@ export async function signOutUser(): Promise<void> {
   clearByokKeys(currentUid);
   clearByokPromptDismissal(currentUid);
   setActiveByokUid(null);
+  clearDriveAccessToken();
   if (!auth) return;
   await signOut(auth);
 }

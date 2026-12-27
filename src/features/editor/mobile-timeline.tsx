@@ -3,15 +3,23 @@
 import * as React from "react";
 import {
   Film,
+  Maximize2,
   Mic,
   Music,
   Plus,
   Scissors,
+  SkipBack,
   Sparkles,
   Type,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import {
+  computeFitPixelsPerSecond,
+  pruneFilmstripCache,
+} from "@/lib/video/filmstrip";
+import { V1FilmstripBackdrop } from "./v1-filmstrip-backdrop";
+import type { TimelineFocusSignal } from "./timeline-panel";
 import {
   computeTimelineLayout,
   formatDurationShort,
@@ -36,8 +44,11 @@ interface MobileTimelineProps {
   sortedShots: EditorShot[];
   selectedShotId: string | null;
   audioAssetMap: Map<string, AudioAsset>;
+  mediaBlobMap?: Map<string, Blob>;
   currentTimeSec: number;
+  focusSignal?: TimelineFocusSignal | null;
   highlightedItemId?: string | null;
+  compactLandscape?: boolean;
   onSeekTime: (timeSec: number) => void;
   onSelectShotAndSeek: (shotId: string) => void;
   onSplitAtPlayhead: () => void;
@@ -49,9 +60,10 @@ interface MobileTimelineProps {
   onOpenSeamTransition?: (seamIndex: number) => void;
 }
 
-const MIN_PX_PER_SEC = 18;
+const MIN_PX_PER_SEC = 5;
 const MAX_PX_PER_SEC = 76;
 const AUDIO_ROW_H = 28;
+const LANDSCAPE_AUDIO_ROW_H = 24;
 
 interface PackedAudioItem {
   track: EditorTrackAudio;
@@ -110,8 +122,11 @@ export function MobileTimeline({
   sortedShots,
   selectedShotId,
   audioAssetMap,
+  mediaBlobMap,
   currentTimeSec,
+  focusSignal = null,
   highlightedItemId = null,
+  compactLandscape = false,
   onSeekTime,
   onSelectShotAndSeek,
   onSplitAtPlayhead,
@@ -148,7 +163,8 @@ export function MobileTimeline({
     Math.ceil(effectiveTimelineDur * pxPerSec) + 84
   );
 
-  const tickStepSec = pxPerSec >= 50 ? 2 : pxPerSec >= 28 ? 5 : 10;
+  const tickStepSec =
+    pxPerSec >= 50 ? 2 : pxPerSec >= 24 ? 5 : pxPerSec >= 10 ? 10 : 15;
   const ticks = React.useMemo(() => {
     const arr: number[] = [];
     for (let s = 0; s <= Math.ceil(effectiveTimelineDur); s += tickStepSec) {
@@ -156,6 +172,38 @@ export function MobileTimeline({
     }
     return arr;
   }, [effectiveTimelineDur, tickStepSec]);
+
+  // Clean up filmstrip cache when shots are removed
+  React.useEffect(() => {
+    pruneFilmstripCache(sortedShots.map((s) => s.id));
+  }, [sortedShots]);
+
+  // Auto-scroll timeline horizontally when focusSignal fires (e.g., new audio/voice placed)
+  React.useEffect(() => {
+    if (!focusSignal || !scrollRef.current) return;
+    const container = scrollRef.current;
+    const targetX = focusSignal.targetTimeSec * pxPerSec;
+    const desiredLeft = Math.max(0, targetX - container.clientWidth * 0.35);
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({ left: desiredLeft, behavior: "smooth" });
+    } else {
+      container.scrollLeft = desiredLeft;
+    }
+  }, [focusSignal, pxPerSec]);
+
+  const handleFitToScreen = React.useCallback(() => {
+    const containerW = scrollRef.current?.clientWidth ?? 320;
+    const fitted = computeFitPixelsPerSecond(
+      effectiveTimelineDur,
+      containerW,
+      MIN_PX_PER_SEC,
+      MAX_PX_PER_SEC
+    );
+    setPxPerSec(fitted);
+    if (scrollRef.current) {
+      scrollRef.current.scrollLeft = 0;
+    }
+  }, [effectiveTimelineDur]);
 
   const scrubFromClientX = React.useCallback(
     (clientX: number) => {
@@ -187,11 +235,14 @@ export function MobileTimeline({
     [project.bgmTracks, audioAssetMap, totalDurationSec]
   );
 
+  const effectiveAudioRowH = compactLandscape
+    ? LANDSCAPE_AUDIO_ROW_H
+    : AUDIO_ROW_H;
   const totalAudioRows = Math.max(
     1,
     (voiceItems.length > 0 ? 1 : 0) + packedAudioLanes.length
   );
-  const audioSectionHeightPx = totalAudioRows * AUDIO_ROW_H + 8;
+  const audioSectionHeightPx = totalAudioRows * effectiveAudioRowH + 8;
 
   return (
     <div
@@ -200,13 +251,30 @@ export function MobileTimeline({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Compact Pro Timeline Toolbar */}
-      <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-800/90 bg-[#0E1424]">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div
+        className={cn(
+          "flex items-center justify-between gap-1.5 px-2 border-b border-slate-800/90 bg-[#0E1424]",
+          compactLandscape ? "py-1" : "py-1.5"
+        )}
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              onSeekTime(0);
+              if (scrollRef.current) scrollRef.current.scrollLeft = 0;
+            }}
+            title="ข้ามหัวอ่านกลับไปที่ 00:00"
+            className="h-8 px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-mono text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <SkipBack className="h-3 w-3" />
+            00:00
+          </button>
           <button
             type="button"
             disabled={sortedShots.length === 0}
             onClick={onSplitAtPlayhead}
-            className="min-h-[36px] px-2.5 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-xs font-medium text-blue-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className="h-8 px-2 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-[11px] font-medium text-blue-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Scissors className="h-3.5 w-3.5" />
             แบ่งครึ่ง
@@ -214,12 +282,12 @@ export function MobileTimeline({
           <button
             type="button"
             onClick={onAddClipClick}
-            className="min-h-[36px] px-2.5 rounded-lg border border-cyan-500/35 bg-cyan-600/15 hover:bg-cyan-600/25 text-xs font-medium text-cyan-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className="h-8 px-2 rounded-lg border border-cyan-500/35 bg-cyan-600/15 hover:bg-cyan-600/25 text-[11px] font-medium text-cyan-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" />
             แทรกคลิป
           </button>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
+          <span className="text-[10px] font-mono text-slate-400 tabular-nums truncate">
             {formatTimecode(currentTimeSec)} / {formatTimecode(totalDurationSec)}
           </span>
         </div>
@@ -229,9 +297,9 @@ export function MobileTimeline({
             type="button"
             aria-label="ย่อไทม์ไลน์"
             onClick={() =>
-              setPxPerSec((p) => Math.max(MIN_PX_PER_SEC, p - 8))
+              setPxPerSec((p) => Math.max(MIN_PX_PER_SEC, p - 6))
             }
-            className="h-8 w-8 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
+            className="h-8 w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -239,11 +307,20 @@ export function MobileTimeline({
             type="button"
             aria-label="ขยายไทม์ไลน์"
             onClick={() =>
-              setPxPerSec((p) => Math.min(MAX_PX_PER_SEC, p + 8))
+              setPxPerSec((p) => Math.min(MAX_PX_PER_SEC, p + 6))
             }
-            className="h-8 w-8 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
+            className="h-8 w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
           >
             <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitToScreen}
+            title="ปรับซูมให้พอดีหน้าจอ"
+            className="h-8 px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-medium text-cyan-200 inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Maximize2 className="h-3 w-3" />
+            พอดีจอ
           </button>
         </div>
       </div>
@@ -342,16 +419,15 @@ export function MobileTimeline({
                           : "border-slate-700 bg-slate-900/90"
                     )}
                   >
-                    {it.shot.thumbnailDataUrl && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={it.shot.thumbnailDataUrl}
-                        alt=""
-                        draggable={false}
-                        className="absolute inset-0 w-full h-full object-cover opacity-45 pointer-events-none select-none"
-                      />
-                    )}
-                    <div className="relative z-10 h-full px-3.5 py-1.5 flex flex-col justify-between bg-gradient-to-t from-black/80 via-black/25 to-black/50">
+                    <V1FilmstripBackdrop
+                      shot={it.shot}
+                      videoBlob={
+                        it.shot.mediaAssetId
+                          ? mediaBlobMap?.get(it.shot.mediaAssetId)
+                          : undefined
+                      }
+                    />
+                    <div className="relative z-10 h-full px-3.5 py-1.5 flex flex-col justify-between">
                       <span className="text-[11px] font-bold text-white truncate leading-tight">
                         #{it.index + 1} {it.shot.title}
                       </span>

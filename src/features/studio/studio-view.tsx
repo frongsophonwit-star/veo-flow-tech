@@ -17,6 +17,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Type,
   Video,
   Volume2,
@@ -49,7 +50,19 @@ import {
   estimateGenerationCostUsd,
   VIDEO_MODEL_REGISTRY,
 } from "@/config/provider-registry";
-import { buildByokHeaders, getByokKeys } from "@/lib/ai/byok-storage";
+import {
+  buildByokHeaders,
+  BYOK_CHANGED_EVENT,
+  getByokKeys,
+} from "@/lib/ai/byok-storage";
+import { useAuth } from "@/components/auth/auth-provider";
+import {
+  clearStudioDraftPrompt,
+  loadStudioDraft,
+  sanitizeStudioPromptText,
+  saveStudioDraft,
+  type StudioDraftPayload,
+} from "@/lib/studio/draft-storage";
 import { getCurrentIdToken } from "@/lib/firebase/client";
 import { logAndFormatError } from "@/lib/errors/studio-error";
 import type {
@@ -69,24 +82,12 @@ import { CostConfirmationDialog } from "./cost-confirmation-dialog";
 
 const ACTIVE_PROJECT_KEY = "veo_flow_active_project_id";
 const ACTIVE_SCENE_KEY = "veo_flow_active_scene_id";
-const STUDIO_DRAFT_KEY = "veo-flow-studio-draft-v1";
 
 type StudioSheet = null | "camera" | "model" | "advanced";
 type PromptTab = "primary" | "enhanced";
 
-interface StudioDraft {
-  promptText: string;
-  enhancedPromptEn: string;
-  negativePromptEn: string;
-  mode: StudioMode;
-  aspectRatio: AspectRatio;
-  durationSeconds: DurationOption;
-  resolution: "480P" | "768P" | "1080P";
-  stylePreset: VisualStylePreset;
-  cameraMovement: CameraMovementType;
-  generateAudio: boolean;
-  updatedAt: number;
-}
+const BYOK_REQUIRED_MESSAGE_TH =
+  "กรุณาเชื่อมต่อ API Key ส่วนตัว (BYOK) เพื่อใช้งานฟีเจอร์ AI";
 
 const STATUS_LABELS_TH: Record<
   GenerationStatus,
@@ -111,6 +112,7 @@ interface ProviderStatusPayload {
 }
 
 export function StudioView() {
+  const { openByokModal } = useAuth();
   const projects = useLiveQuery(
     () =>
       typeof window === "undefined"
@@ -128,6 +130,8 @@ export function StudioView() {
   const [draftPrompt, setDraftPrompt] = React.useState("");
   const [draftLoaded, setDraftLoaded] = React.useState(false);
   const [draftSavedLabel, setDraftSavedLabel] = React.useState(false);
+  const hadSavedDraftOnMountRef = React.useRef(false);
+  const didHydrateFromSceneRef = React.useRef(false);
 
   const [providerStatus, setProviderStatus] =
     React.useState<ProviderStatusPayload | null>(null);
@@ -151,30 +155,32 @@ export function StudioView() {
     }, 2400);
   }, []);
 
-  // Hydrate session selection, BYOK status, and local draft safely on client
+  // Hydrate session selection, BYOK status, and local draft ONCE on mount
   React.useEffect(() => {
     const savedProj = window.sessionStorage.getItem(ACTIVE_PROJECT_KEY) ?? "";
     const savedScene = window.sessionStorage.getItem(ACTIVE_SCENE_KEY) ?? "";
     if (savedProj) setSelectedProjectId(savedProj);
     if (savedScene) setSelectedSceneId(savedScene);
 
-    const keys = getByokKeys();
-    setHasByokFal(Boolean(keys.falKey));
-    setHasByokGemini(Boolean(keys.geminiKey));
+    const syncByok = () => {
+      const keys = getByokKeys();
+      setHasByokFal(Boolean(keys.falKey));
+      setHasByokGemini(Boolean(keys.geminiKey));
+    };
+    syncByok();
+    window.addEventListener(BYOK_CHANGED_EVENT, syncByok);
 
-    try {
-      const raw = window.localStorage.getItem(STUDIO_DRAFT_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<StudioDraft>;
-        if (typeof parsed.promptText === "string") {
-          setDraftPrompt(parsed.promptText);
-          setDraftSavedLabel(true);
-        }
-      }
-    } catch {
-      // Ignore malformed draft
+    const loaded = loadStudioDraft();
+    hadSavedDraftOnMountRef.current = loaded.hasSavedDraft;
+    if (loaded.hasSavedDraft) {
+      setDraftPrompt(loaded.promptText);
+      setDraftSavedLabel(loaded.promptText.length > 0);
     }
     setDraftLoaded(true);
+
+    return () => {
+      window.removeEventListener(BYOK_CHANGED_EVENT, syncByok);
+    };
   }, []);
 
   // Check server-side API status
@@ -231,14 +237,25 @@ export function StudioView() {
     return scenes.find((s) => s.id === selectedSceneId) ?? scenes[0];
   }, [scenes, selectedSceneId]);
 
-  // Sync draft prompt from active scene if draft is empty
+  // Hydrate from active scene at most ONCE if no localStorage draft existed on mount.
+  // Never depends on draftPrompt so deleting down to "" never re-injects old text.
   React.useEffect(() => {
-    if (!draftLoaded || !activeScene) return;
-    const scenePrimary = activeScene.promptTh?.trim() || activeScene.promptEn?.trim() || "";
-    if (!draftPrompt && scenePrimary) {
+    if (
+      !draftLoaded ||
+      !activeScene ||
+      hadSavedDraftOnMountRef.current ||
+      didHydrateFromSceneRef.current
+    ) {
+      return;
+    }
+    didHydrateFromSceneRef.current = true;
+    const scenePrimary =
+      sanitizeStudioPromptText(activeScene.promptTh) ||
+      sanitizeStudioPromptText(activeScene.promptEn);
+    if (scenePrimary) {
       setDraftPrompt(scenePrimary);
     }
-  }, [draftLoaded, activeScene, draftPrompt]);
+  }, [draftLoaded, activeScene]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -338,25 +355,21 @@ export function StudioView() {
   React.useEffect(() => {
     if (!draftLoaded) return;
     const timer = window.setTimeout(() => {
-      try {
-        const payload: StudioDraft = {
-          promptText: draftPrompt,
-          enhancedPromptEn,
-          negativePromptEn,
-          mode,
-          aspectRatio,
-          durationSeconds: duration,
-          resolution,
-          stylePreset,
-          cameraMovement,
-          generateAudio,
-          updatedAt: Date.now(),
-        };
-        window.localStorage.setItem(STUDIO_DRAFT_KEY, JSON.stringify(payload));
-        setDraftSavedLabel(true);
-      } catch {
-        // Ignore storage errors
-      }
+      const payload: StudioDraftPayload = {
+        promptText: draftPrompt,
+        enhancedPromptEn,
+        negativePromptEn,
+        mode,
+        aspectRatio,
+        durationSeconds: duration,
+        resolution,
+        stylePreset,
+        cameraMovement,
+        generateAudio,
+        updatedAt: Date.now(),
+      };
+      saveStudioDraft(payload);
+      setDraftSavedLabel(draftPrompt.length > 0);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [
@@ -376,13 +389,28 @@ export function StudioView() {
   const handlePrimaryPromptChange = (value: string) => {
     setDraftPrompt(value);
     setFallbackNotice(null);
-    // Keep both promptTh and promptEn synced smoothly for single-box simplicity
+    if (value === "") {
+      clearStudioDraftPrompt();
+      patchActiveScene({ promptTh: "", promptEn: "" });
+      return;
+    }
     const hasThai = /[\u0E00-\u0E7F]/.test(value);
     patchActiveScene(
-      hasThai
-        ? { promptTh: value, promptEn: activeScene?.promptEn || value }
-        : { promptEn: value, promptTh: activeScene?.promptTh || value }
+      hasThai ? { promptTh: value, promptEn: value } : { promptEn: value, promptTh: value }
     );
+  };
+
+  const handleClearPrompt = () => {
+    if (promptTab === "primary") {
+      setDraftPrompt("");
+      clearStudioDraftPrompt();
+      patchActiveScene({ promptTh: "", promptEn: "" });
+      setDraftSavedLabel(false);
+    } else {
+      patchActiveScene({ enhancedPromptEn: "" });
+    }
+    setFallbackNotice(null);
+    showToast("ล้างข้อความพรอมต์แล้ว");
   };
 
   const handleSelectCameraMovement = (movement: CameraMovementType) => {
@@ -444,10 +472,15 @@ export function StudioView() {
       };
 
       if (!res.ok || !data.enhancedEnglishPrompt) {
-        setFallbackNotice(
-          data.errorTh ||
-            "ระบบ AI ปรับพรอมต์ยังไม่พร้อมใช้งานในโหมดนี้ คุณสามารถใส่คีย์ BYOK ส่วนตัว หรือคัดลอกพรอมต์ไปใช้งานต่อได้ทันที"
-        );
+        if (res.status === 503 || res.status === 402 || res.status === 403) {
+          setFallbackNotice(BYOK_REQUIRED_MESSAGE_TH);
+          showToast(BYOK_REQUIRED_MESSAGE_TH);
+        } else {
+          setFallbackNotice(
+            data.errorTh ||
+              "ระบบ AI ปรับพรอมต์ยังไม่พร้อมใช้งานในขณะนี้ คุณสามารถเชื่อมต่อคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้ต่อได้"
+          );
+        }
         return;
       }
 
@@ -540,9 +573,8 @@ export function StudioView() {
       return;
     }
     if (!falConnected) {
-      setFallbackNotice(
-        "ระบบสร้างวิดีโอ AI ฝั่งเซิร์ฟเวอร์ยังไม่เปิดใช้งานสำหรับผู้เยี่ยมชม คุณสามารถใส่คีย์ fal.ai ส่วนตัว (BYOK) หรือคัดลอกพรอมต์ไปใช้ต่อได้เลย"
-      );
+      setFallbackNotice(BYOK_REQUIRED_MESSAGE_TH);
+      showToast(BYOK_REQUIRED_MESSAGE_TH);
       return;
     }
     pendingNonceRef.current = createSafeId();
@@ -585,10 +617,19 @@ export function StudioView() {
           errorTh?: string;
         };
         if (!uploadRes.ok || !uploadData.imageUrl) {
-          setFallbackNotice(
-            uploadData.errorTh ||
-              "ยังไม่สามารถอัปโหลดภาพไปยังผู้ให้บริการ AI ได้ กรุณาตรวจสอบคีย์ BYOK ในหน้าตั้งค่า"
-          );
+          if (
+            uploadRes.status === 503 ||
+            uploadRes.status === 402 ||
+            uploadRes.status === 403
+          ) {
+            setFallbackNotice(BYOK_REQUIRED_MESSAGE_TH);
+            showToast(BYOK_REQUIRED_MESSAGE_TH);
+          } else {
+            setFallbackNotice(
+              uploadData.errorTh ||
+                "ยังไม่สามารถอัปโหลดภาพไปยังผู้ให้บริการ AI ได้ กรุณาตรวจสอบคีย์ BYOK ของคุณ"
+            );
+          }
           setSubmittingJob(false);
           setConfirmOpen(false);
           return;
@@ -628,10 +669,19 @@ export function StudioView() {
       };
 
       if (!genRes.ok || !genData.requestId) {
-        setFallbackNotice(
-          genData.errorTh ||
-            "ระบบสร้างวิดีโอ AI ยังไม่พร้อมใช้งานสำหรับบัญชีนี้ คุณสามารถตั้งค่าคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้ต่อได้"
-        );
+        if (
+          genRes.status === 503 ||
+          genRes.status === 402 ||
+          genRes.status === 403
+        ) {
+          setFallbackNotice(BYOK_REQUIRED_MESSAGE_TH);
+          showToast(BYOK_REQUIRED_MESSAGE_TH);
+        } else {
+          setFallbackNotice(
+            genData.errorTh ||
+              "ระบบสร้างวิดีโอ AI ยังไม่พร้อมใช้งานสำหรับบัญชีนี้ คุณสามารถตั้งค่าคีย์ BYOK หรือคัดลอกพรอมต์ไปใช้ต่อได้"
+          );
+        }
         setSubmittingJob(false);
         setConfirmOpen(false);
         return;
@@ -790,19 +840,34 @@ export function StudioView() {
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={enhancing || !draftPrompt.trim()}
-                onClick={() => void handleEnhancePrompt()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/30 hover:bg-cyan-900/40 px-2.5 py-1.5 text-xs font-medium text-cyan-200 disabled:opacity-45 transition-colors cursor-pointer"
-              >
-                {enhancing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Wand2 className="h-3.5 w-3.5" />
-                )}
-                {enhancing ? "กำลังปรับ..." : "ปรับด้วย AI"}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={
+                    promptTab === "primary"
+                      ? !draftPrompt
+                      : !enhancedPromptEn
+                  }
+                  onClick={handleClearPrompt}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/70 hover:bg-slate-800 px-2 py-1.5 text-xs font-medium text-slate-300 disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  ล้างข้อความ
+                </button>
+                <button
+                  type="button"
+                  disabled={enhancing || !draftPrompt.trim()}
+                  onClick={() => void handleEnhancePrompt()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-cyan-950/30 hover:bg-cyan-900/40 px-2.5 py-1.5 text-xs font-medium text-cyan-200 disabled:opacity-45 transition-colors cursor-pointer"
+                >
+                  {enhancing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3.5 w-3.5" />
+                  )}
+                  {enhancing ? "กำลังปรับ..." : "ปรับด้วย AI"}
+                </button>
+              </div>
             </div>
 
             {promptTab === "primary" ? (
@@ -812,7 +877,7 @@ export function StudioView() {
                 value={draftPrompt}
                 onChange={(e) => handlePrimaryPromptChange(e.target.value)}
                 placeholder="อธิบายฉากที่ต้องการสร้าง เช่น ชายหนุ่มเดินกลางสายฝนในกรุงเทพฯ ยามค่ำคืน แสงนีออนสะท้อนพื้นถนน กล้องเคลื่อนตามนุ่มนวล..."
-                className="w-full rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full select-text rounded-xl border border-slate-800 bg-slate-950/90 p-3 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             ) : (
               <textarea
@@ -823,7 +888,7 @@ export function StudioView() {
                   patchActiveScene({ enhancedPromptEn: e.target.value })
                 }
                 placeholder="ยังไม่มีพรอมต์ที่ปรับปรุงแล้ว — แตะ 'ปรับด้วย AI' หรือพิมพ์พรอมต์ภาษาอังกฤษเพิ่มเติมได้ที่นี่"
-                className="w-full rounded-xl border border-cyan-500/30 bg-slate-950/90 p-3 text-xs sm:text-sm font-mono text-cyan-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                className="w-full select-text rounded-xl border border-cyan-500/30 bg-slate-950/90 p-3 text-xs sm:text-sm font-mono text-cyan-100 placeholder:text-slate-500 leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-cyan-500"
               />
             )}
           </div>
@@ -898,12 +963,15 @@ export function StudioView() {
                 {fallbackNotice}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                <Link href="/settings">
-                  <Button type="button" size="sm" variant="secondary">
-                    <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
-                    ตั้งค่าคีย์ BYOK
-                  </Button>
-                </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={openByokModal}
+                  className="bg-cyan-600 hover:bg-cyan-500 text-white"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  ตั้งค่า BYOK ตอนนี้
+                </Button>
                 <Button
                   type="button"
                   size="sm"

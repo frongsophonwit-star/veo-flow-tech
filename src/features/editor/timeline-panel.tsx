@@ -11,6 +11,7 @@ import {
   MousePointer2,
   Music,
   Scissors,
+  SkipBack,
   Sliders,
   Trash2,
   Type,
@@ -47,6 +48,14 @@ import {
 import { cn } from "@/lib/utils";
 import type { TimelineDensity } from "@/hooks/use-editor-workspace-prefs";
 import { AudioVuMeter } from "./audio-vu-meter";
+import { V1FilmstripBackdrop } from "./v1-filmstrip-backdrop";
+import {
+  computeFitPixelsPerSecond,
+  pruneFilmstripCache,
+} from "@/lib/video/filmstrip";
+
+const DESKTOP_MIN_PX_PER_SEC = 4;
+const DESKTOP_MAX_PX_PER_SEC = 140;
 
 function WaveformBars({
   cacheKey,
@@ -127,6 +136,7 @@ interface TimelinePanelProps {
   selectedShotId: string | null;
   selectedTrackId: string | null;
   audioAssetMap: Map<string, AudioAsset>;
+  mediaBlobMap?: Map<string, Blob>;
   currentTimeSec: number;
   isPlaying: boolean;
   audioMixer: EditorAudioMixerState;
@@ -166,6 +176,7 @@ export function TimelinePanel({
   selectedShotId,
   selectedTrackId,
   audioAssetMap,
+  mediaBlobMap,
   currentTimeSec,
   isPlaying,
   audioMixer,
@@ -234,13 +245,19 @@ export function TimelinePanel({
   );
 
   const rulerTicks = React.useMemo(() => {
-    const step = pxPerSec >= 90 ? 1 : pxPerSec >= 45 ? 2 : 5;
+    const step =
+      pxPerSec >= 90 ? 1 : pxPerSec >= 45 ? 2 : pxPerSec >= 18 ? 5 : pxPerSec >= 9 ? 10 : 15;
     const ticks: number[] = [];
     for (let t = 0; t <= displayDurationSec; t += step) {
       ticks.push(t);
     }
     return ticks;
   }, [displayDurationSec, pxPerSec]);
+
+  // Clean up filmstrip cache when shots are deleted
+  React.useEffect(() => {
+    pruneFilmstripCache(project.shots.map((s) => s.id));
+  }, [project.shots]);
 
   const seekFromClientX = React.useCallback(
     (clientX: number, targetEl?: HTMLElement) => {
@@ -337,19 +354,24 @@ export function TimelinePanel({
 
   const handleFitToScreen = React.useCallback(() => {
     const containerW = lanesContainerRef.current?.clientWidth ?? 800;
-    const targetDur = Math.max(5, totalDurationSec + 1);
-    const computed = Math.round(
-      Math.max(20, Math.min(140, (containerW - 32) / targetDur))
+    const computed = computeFitPixelsPerSecond(
+      totalDurationSec,
+      containerW,
+      DESKTOP_MIN_PX_PER_SEC,
+      DESKTOP_MAX_PX_PER_SEC
     );
     setPxPerSec(computed);
+    if (lanesContainerRef.current) {
+      lanesContainerRef.current.scrollLeft = 0;
+    }
   }, [totalDurationSec]);
 
   React.useEffect(() => {
     if (!zoomCommand) return;
     if (zoomCommand.type === "in") {
-      setPxPerSec((p) => Math.min(140, p + 16));
+      setPxPerSec((p) => Math.min(DESKTOP_MAX_PX_PER_SEC, p + 12));
     } else if (zoomCommand.type === "out") {
-      setPxPerSec((p) => Math.max(20, p - 16));
+      setPxPerSec((p) => Math.max(DESKTOP_MIN_PX_PER_SEC, p - 12));
     } else if (zoomCommand.type === "fit") {
       handleFitToScreen();
     }
@@ -524,14 +546,30 @@ export function TimelinePanel({
           )}
         </div>
 
-        {/* Right: Zoom Controls + Total Duration */}
+        {/* Right: Jump 00:00 + Zoom Controls + Fit + Total Duration */}
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              onSeek(0);
+              if (lanesContainerRef.current) {
+                lanesContainerRef.current.scrollLeft = 0;
+              }
+            }}
+            title="ข้ามหัวอ่านกลับไปที่ 00:00"
+            className="h-6 px-2 rounded bg-[#1d222c] hover:bg-[#2a3140] text-[10px] font-mono text-slate-300 flex items-center gap-1 cursor-pointer"
+          >
+            <SkipBack className="h-3 w-3" />
+            00:00
+          </button>
           <span className="text-[11px] font-mono text-slate-400 mr-1">
             รวม {formatTimecode(totalDurationSec)}
           </span>
           <button
             type="button"
-            onClick={() => setPxPerSec((p) => Math.max(20, p - 16))}
+            onClick={() =>
+              setPxPerSec((p) => Math.max(DESKTOP_MIN_PX_PER_SEC, p - 10))
+            }
             aria-label="ซูมออกไทม์ไลน์"
             className="h-6 w-6 rounded bg-[#1d222c] hover:bg-[#2a3140] flex items-center justify-center text-slate-300 cursor-pointer"
           >
@@ -540,16 +578,18 @@ export function TimelinePanel({
           <input
             type="range"
             aria-label="ระดับการซูมไทม์ไลน์"
-            min={20}
-            max={140}
-            step={4}
+            min={DESKTOP_MIN_PX_PER_SEC}
+            max={DESKTOP_MAX_PX_PER_SEC}
+            step={2}
             value={pxPerSec}
             onChange={(e) => setPxPerSec(Number(e.target.value))}
             className="w-20 accent-cyan-500 h-1 cursor-pointer"
           />
           <button
             type="button"
-            onClick={() => setPxPerSec((p) => Math.min(140, p + 16))}
+            onClick={() =>
+              setPxPerSec((p) => Math.min(DESKTOP_MAX_PX_PER_SEC, p + 10))
+            }
             aria-label="ซูมเข้าไทม์ไลน์"
             className="h-6 w-6 rounded bg-[#1d222c] hover:bg-[#2a3140] flex items-center justify-center text-slate-300 cursor-pointer"
           >
@@ -843,17 +883,16 @@ export function TimelinePanel({
                       className="w-2 shrink-0 bg-cyan-400/20 hover:bg-cyan-400/80 cursor-ew-resize z-20 transition-colors"
                     />
 
-                    {/* Thumbnail + Label */}
+                    {/* Filmstrip Backdrop + Label */}
                     <div className="relative flex-1 min-w-0 overflow-hidden flex items-center px-1.5 gap-1.5">
-                      {item.shot.thumbnailDataUrl && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={item.shot.thumbnailDataUrl}
-                          alt=""
-                          draggable={false}
-                          className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none select-none"
-                        />
-                      )}
+                      <V1FilmstripBackdrop
+                        shot={item.shot}
+                        videoBlob={
+                          item.shot.mediaAssetId
+                            ? mediaBlobMap?.get(item.shot.mediaAssetId)
+                            : undefined
+                        }
+                      />
                       <div className="relative z-10 min-w-0 flex-1">
                         <div className="flex items-center gap-1">
                           <span className="text-[10px] font-bold text-cyan-200 shrink-0">

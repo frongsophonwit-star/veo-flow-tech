@@ -44,6 +44,7 @@ import {
   SoundCatalogBrowser,
   type AddAudioTrackOptions,
 } from "@/features/audio/sound-catalog-browser";
+import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
 import type {
   AudioAsset,
   EditorShot,
@@ -766,6 +767,20 @@ export function ShotAudioPanel({
         </div>
 
         {micError && <p className="text-xs text-red-400">{micError}</p>}
+
+        {/* Video-to-Audio Extraction & Free Thai TTS */}
+        <VoiceoverExtrasPanel
+          disabled={isRecording}
+          onPlaceVoiceAsset={(asset) => {
+            onUpdateShot(selectedShot.id, {
+              voiceAssetId: asset.id,
+              voiceOffsetSec: 0,
+              voiceVolume:
+                selectedShot.voiceVolume > 0 ? selectedShot.voiceVolume : 1,
+            });
+            setMicError(null);
+          }}
+        />
 
         {/* Select existing voice asset */}
         <select

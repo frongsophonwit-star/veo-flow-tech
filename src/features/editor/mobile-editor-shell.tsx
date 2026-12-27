@@ -71,6 +71,8 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PreviewPlayer } from "./preview-player";
 import { MobileTimeline } from "./mobile-timeline";
+import { MobileLandscapeShell } from "./mobile-landscape-shell";
+import { useMobileLandscape } from "@/hooks/use-mobile-landscape";
 import { LayoutCustomizerPopover } from "./layout-customizer-popover";
 import { AiAssistPanel } from "./ai-assist-panel";
 import type { EditAssistPlan } from "@/lib/ai/editor-ai-schemas";
@@ -83,6 +85,7 @@ import {
   TransitionPanel,
   TrimSpeedPanel,
 } from "./editor-tool-panels";
+import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
 
 export type MobileDockTool =
   | "trim"
@@ -300,6 +303,7 @@ export function MobileEditorShell({
     "cards" | "timeline"
   >(workspacePrefs.uiMode === "pro" ? "timeline" : "cards");
   const [dockSubmenu, setDockSubmenu] = React.useState<"root" | "audio">("root");
+  const isMobileLandscape = useMobileLandscape();
 
   // Keep mobile bottom bar strictly locked on Audio Sub-Bar while ANY audio sheet is open
   React.useEffect(() => {
@@ -839,6 +843,71 @@ export function MobileEditorShell({
     return rootItems.length > 0 ? rootItems : MOBILE_DOCK_ITEMS.slice(0, 5);
   }, [workspacePrefs.enabledToolTabs]);
 
+  if (isMobileLandscape) {
+    return (
+      <div className="lg:hidden">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/mp4,video/webm,.mp4,.webm,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+          multiple
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onUploadVideos(e.target.files, uploadInsertModeRef.current);
+              uploadInsertModeRef.current = "append";
+            }
+            e.target.value = "";
+          }}
+          className="hidden"
+        />
+        <MobileLandscapeShell
+          project={project}
+          sortedShots={sortedShots}
+          selectedShot={selectedShot}
+          selectedShotId={selectedShotId}
+          audioAssets={audioAssets}
+          audioAssetMap={audioAssetMap}
+          mediaBlobMap={mediaBlobMap}
+          currentTimeSec={currentTimeSec}
+          isPlaying={isPlaying}
+          audioMixer={audioMixer}
+          focusSignal={focusSignal}
+          highlightedItemId={highlightedItemId}
+          onTimeChange={onTimeChange}
+          onPlayingChange={onPlayingChange}
+          onSelectShotAndSeek={onSelectShotAndSeek}
+          onOpenExport={onOpenExport}
+          onUpdateShot={onUpdateShot}
+          onSplitAtPlayhead={() => {
+            if (onSplitAtPlayhead) {
+              onSplitAtPlayhead();
+            } else if (selectedShot) {
+              onSplitShot(selectedShot.id);
+            }
+          }}
+          onAddClipClick={() => {
+            uploadInsertModeRef.current = "append";
+            fileInputRef.current?.click();
+          }}
+          onOpenSeamTransition={onOpenSeamTransition}
+          onAddBgmTrack={onAddBgmTrack}
+          onUpdateBgmTrack={onUpdateBgmTrack}
+          onDeleteBgmTrack={onDeleteBgmTrack}
+          onShowToast={showDockToast}
+        />
+        {dockToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-3 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-cyan-500/40 bg-[#0B1222]/95 px-3.5 py-1.5 text-xs font-medium text-cyan-100 shadow-xl"
+          >
+            {dockToast}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="lg:hidden min-h-screen bg-[#070B14] flex flex-col pb-24">
       {/* Hidden file input for mobile clip / image upload */}
@@ -1064,7 +1133,9 @@ export function MobileEditorShell({
             sortedShots={sortedShots}
             selectedShotId={selectedShotId}
             audioAssetMap={audioAssetMap}
+            mediaBlobMap={mediaBlobMap}
             currentTimeSec={currentTimeSec}
+            focusSignal={focusSignal}
             highlightedItemId={highlightedItemId}
             onSeekTime={onTimeChange}
             onSelectShotAndSeek={onSelectShotAndSeek}
@@ -1460,6 +1531,30 @@ export function MobileEditorShell({
                       <p className="text-xs text-rose-300">{micBarError}</p>
                     )}
                   </div>
+
+                  {/* Video-to-Audio Extraction & Free Thai TTS */}
+                  <VoiceoverExtrasPanel
+                    disabled={isRecordingVoice}
+                    onPlaceVoiceAsset={(asset, toastMsg) => {
+                      if (selectedShot) {
+                        const offsetSec = computeVoiceOffsetForShot(
+                          selectedShotTimelineStartSec,
+                          currentTimeSec,
+                          getShotEffectiveDuration(selectedShot)
+                        );
+                        onUpdateShot(selectedShot.id, {
+                          voiceAssetId: asset.id,
+                          voiceOffsetSec: offsetSec,
+                          voiceVolume: 1,
+                        });
+                        showDockToast(toastMsg);
+                      } else {
+                        showDockToast(
+                          "บันทึกไฟล์เสียงแล้ว กรุณาเลือกช็อตเพื่อวางลงไทม์ไลน์ (A1)"
+                        );
+                      }
+                    }}
+                  />
 
                   {/* Strictly Filtered VOICE-only List (no BGM/SFX pollution) */}
                   <div className="space-y-1.5">
