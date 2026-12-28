@@ -44,6 +44,7 @@ import {
 import { sampleWaveformLevelAt } from "@/lib/audio/waveform";
 import { shouldResyncAudio } from "@/lib/audio/audio-sync";
 import { getStableBlobUrl } from "@/lib/video/blob-url-cache";
+import { getCachedFilmstrip } from "@/lib/video/filmstrip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -135,6 +136,7 @@ export function PreviewPlayer({
   const voiceAudioRef = React.useRef<HTMLAudioElement | null>(null);
   const bgmAudioRefs = React.useRef<Map<string, HTMLAudioElement>>(new Map());
   const [activeImageSrc, setActiveImageSrc] = React.useState<string | null>(null);
+  const [videoFrameReady, setVideoFrameReady] = React.useState(false);
 
   const currentShotIdRef = React.useRef<string | null>(null);
   const currentVoiceAssetIdRef = React.useRef<string | null>(null);
@@ -339,6 +341,7 @@ export function PreviewPlayer({
       }
 
       currentShotIdRef.current = shot.id;
+      setVideoFrameReady(false);
       enforceVideoAudioElement(localTimelineOffset);
 
       if (nextSrc) {
@@ -347,7 +350,14 @@ export function PreviewPlayer({
           videoEl.playbackRate = speed;
           enforceVideoAudioElement();
           try {
-            videoEl.currentTime = targetSourceTime;
+            // Paint nudge at 00:00 (0.05s) so mobile Chrome hardware decoder paints frame 1 without staying black
+            const paintTime =
+              targetSourceTime <= 0.01 &&
+              Number.isFinite(videoEl.duration) &&
+              videoEl.duration > 0.1
+                ? 0.05
+                : targetSourceTime;
+            videoEl.currentTime = paintTime;
           } catch {
             // ignore seek error before ready
           }
@@ -356,7 +366,11 @@ export function PreviewPlayer({
             void videoEl.play().catch(() => {});
           }
         };
+        videoEl.onloadeddata = () => {
+          setVideoFrameReady(true);
+        };
         videoEl.oncanplay = () => {
+          setVideoFrameReady(true);
           enforceVideoAudioElement();
         };
       }
@@ -374,6 +388,40 @@ export function PreviewPlayer({
       enforceVideoAudioElement(localTimelineOffset);
     }
   }, [activeItem, mediaBlobMap, enforceVideoAudioElement]);
+
+  // Recover paused video frame after PWA resume or Portrait <-> Landscape rotation
+  React.useEffect(() => {
+    const nudgeFramePaint = () => {
+      if (document.visibilityState === "hidden") return;
+      const videoEl = videoRef.current;
+      const item = activeItemRef.current;
+      if (!videoEl || !item || item.shot.mediaType === "image") return;
+      if (videoEl.readyState < 2 || (!isPlayingRef.current && videoEl.currentTime <= 0.01)) {
+        try {
+          if (videoEl.readyState >= 1) {
+            const target =
+              videoEl.currentTime <= 0.01 &&
+              Number.isFinite(videoEl.duration) &&
+              videoEl.duration > 0.1
+                ? 0.05
+                : videoEl.currentTime;
+            videoEl.currentTime = target;
+          } else if (videoEl.src) {
+            videoEl.load();
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", nudgeFramePaint);
+    window.addEventListener("orientationchange", nudgeFramePaint);
+    return () => {
+      document.removeEventListener("visibilitychange", nudgeFramePaint);
+      window.removeEventListener("orientationchange", nudgeFramePaint);
+    };
+  }, []);
 
   const lockSeekGuard = React.useCallback(() => {
     isSeekingRef.current = true;
@@ -869,14 +917,20 @@ export function PreviewPlayer({
   const isMasterMuted = audioMixer.isMasterMuted;
 
   const isImageShot = activeItem?.shot.mediaType === "image";
+  const fallbackPosterSrc = React.useMemo(() => {
+    if (!activeItem) return undefined;
+    if (activeItem.shot.thumbnailDataUrl) return activeItem.shot.thumbnailDataUrl;
+    const cachedStrip = getCachedFilmstrip(activeItem.shot.id);
+    return cachedStrip?.[0];
+  }, [activeItem]);
 
   const renderVideoLayer = () => (
     <>
       {activeFrameFit === "blur-bg" && !hideVideoTrack && (
-        (isImageShot ? activeImageSrc : activeItem?.shot.thumbnailDataUrl) ? (
+        (isImageShot ? activeImageSrc : fallbackPosterSrc) ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={(isImageShot ? activeImageSrc : activeItem?.shot.thumbnailDataUrl) ?? ""}
+            src={(isImageShot ? activeImageSrc : fallbackPosterSrc) ?? ""}
             alt=""
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-110 blur-xl brightness-75"
@@ -900,17 +954,17 @@ export function PreviewPlayer({
           )}
         />
       ) : null}
-      {/* Persistent Thumbnail Poster Layer behind <video> to prevent black flash during src switch / seek */}
-      {!isImageShot && activeItem?.shot.thumbnailDataUrl && !hideVideoTrack && (
+      {/* Persistent Thumbnail Poster Layer behind <video> to prevent black flash during src switch / seek / 00:00 */}
+      {!isImageShot && fallbackPosterSrc && !hideVideoTrack && (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={activeItem.shot.thumbnailDataUrl}
+          src={fallbackPosterSrc}
           alt=""
           aria-hidden="true"
           draggable={false}
           style={videoVisualStyle}
           className={cn(
-            "pointer-events-none select-none absolute inset-0 z-0 w-full h-full transition-none",
+            "pointer-events-none select-none absolute inset-0 z-0 w-full h-full transition-none opacity-100",
             activeFrameFit === "cover" ? "object-cover" : "object-contain"
           )}
         />
@@ -918,8 +972,16 @@ export function PreviewPlayer({
       <video
         ref={videoRef}
         playsInline
-        poster={activeItem?.shot.thumbnailDataUrl || undefined}
-        style={videoVisualStyle}
+        poster={fallbackPosterSrc}
+        onLoadedData={() => setVideoFrameReady(true)}
+        onPlaying={() => setVideoFrameReady(true)}
+        style={{
+          ...videoVisualStyle,
+          opacity:
+            !videoFrameReady && fallbackPosterSrc
+              ? 0
+              : videoVisualStyle.opacity,
+        }}
         className={cn(
           "relative z-[1] w-full h-full transition-none",
           activeFrameFit === "cover" ? "object-cover" : "object-contain",
@@ -1279,20 +1341,29 @@ export function PreviewPlayer({
             </Button>
           </div>
 
-          <Button
+          <button
             type="button"
-            variant={isMasterMuted ? "destructive" : "ghost"}
-            size="icon"
-            className="h-9 w-9"
             onClick={onToggleMasterMute}
             aria-label={isMasterMuted ? "เปิดเสียงพรีวิว" : "ปิดเสียงพรีวิว"}
+            className={cn(
+              "min-h-[36px] min-w-[40px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0",
+              isMasterMuted
+                ? "border-rose-500/70 bg-rose-600/30 text-rose-100 hover:bg-rose-600/40"
+                : "border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+            )}
           >
             {isMasterMuted ? (
-              <VolumeX className="h-4 w-4" />
+              <>
+                <VolumeX className="h-3.5 w-3.5 text-rose-400 shrink-0" />
+                <span>ปิดเสียง</span>
+              </>
             ) : (
-              <Volume2 className="h-4 w-4 text-slate-300" />
+              <>
+                <Volume2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <span>เปิดเสียง</span>
+              </>
             )}
-          </Button>
+          </button>
         </div>
       </div>
     </div>

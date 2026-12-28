@@ -38,6 +38,10 @@ import {
   X,
 } from "lucide-react";
 import { createAudioAsset, deleteAudioAsset } from "@/lib/db/database";
+import {
+  findDuplicateAudioAsset,
+  formatThaiVolumeLabel,
+} from "@/lib/audio/audio-utils";
 import { probeAudioDuration } from "@/lib/video/media-helpers";
 import {
   computeVoiceOffsetForShot,
@@ -419,25 +423,34 @@ export function MobileEditorShell({
     try {
       const dur = await probeAudioDuration(file);
       const cleanName = file.name.replace(/\.[^/.]+$/, "") || "เสียงพากย์อัปโหลด";
-      const created = await createAudioAsset({
+      const existing = findDuplicateAudioAsset(audioAssets, {
         name: cleanName,
-        category: "voice",
-        mimeType: file.type || "audio/mpeg",
+        sizeBytes: file.size,
         durationSec: dur > 0 ? dur : 3,
-        blob: file,
       });
+      const targetAsset =
+        existing ??
+        (await createAudioAsset({
+          name: cleanName,
+          category: "voice",
+          mimeType: file.type || "audio/mpeg",
+          durationSec: dur > 0 ? dur : 3,
+          blob: file,
+        }));
       const offsetSec = computeVoiceOffsetForShot(
         selectedShotTimelineStartSec,
         currentTimeSec,
         getShotEffectiveDuration(selectedShot)
       );
       onUpdateShot(selectedShot.id, {
-        voiceAssetId: created.id,
+        voiceAssetId: targetAsset.id,
         voiceOffsetSec: offsetSec,
         voiceVolume: 1,
       });
       showDockToast(
-        `บันทึกเสียงพากย์และวางบนไทม์ไลน์แล้ว (${(dur > 0 ? dur : 3).toFixed(1)} วิ)`
+        existing
+          ? "ใช้ไฟล์เสียงที่มีอยู่แล้วในคลัง"
+          : `บันทึกเสียงพากย์และวางบนไทม์ไลน์แล้ว (${(dur > 0 ? dur : 3).toFixed(1)} วิ)`
       );
     } catch {
       setMicBarError("ไม่สามารถนำเข้าไฟล์เสียงนี้ได้ กรุณาลองไฟล์ .mp3 หรือ .wav");
@@ -920,6 +933,11 @@ export function MobileEditorShell({
           currentTimeSec={currentTimeSec}
           isPlaying={isPlaying}
           audioMixer={audioMixer}
+          onToggleMasterMute={onToggleMasterMute}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={onUndo}
+          onRedo={onRedo}
           focusSignal={focusSignal}
           highlightedItemId={highlightedItemId}
           onTimeChange={onTimeChange}
@@ -934,6 +952,8 @@ export function MobileEditorShell({
               onSplitShot(selectedShot.id);
             }
           }}
+          onDuplicateShot={onDuplicateShot}
+          onDeleteShot={onDeleteShot}
           onAddClipClick={() => {
             uploadInsertModeRef.current = "append";
             fileInputRef.current?.click();
@@ -1224,6 +1244,14 @@ export function MobileEditorShell({
                 onSplitShot(selectedShot.id);
               }
             }}
+            onDuplicateActiveShot={
+              selectedShotId
+                ? () => onDuplicateShot(selectedShotId)
+                : undefined
+            }
+            onDeleteActiveShot={
+              selectedShotId ? () => onDeleteShot(selectedShotId) : undefined
+            }
             onAddClipClick={() => setAddClipSheetOpen(true)}
             onSelectTextShot={(shotId) => {
               onSelectShotAndSeek(shotId);
@@ -1771,7 +1799,7 @@ export function MobileEditorShell({
                           ) : (
                             <Volume2 className="h-3.5 w-3.5" />
                           )}
-                          {selectedShot.muted ? "ปิดเสียงอยู่" : `${Math.round(selectedShot.volume * 100)}%`}
+                          {selectedShot.muted ? "ปิดเสียงอยู่" : formatThaiVolumeLabel(selectedShot.volume)}
                         </button>
                       </div>
                       <input
@@ -1802,7 +1830,7 @@ export function MobileEditorShell({
                             A1 พากย์ · {audioAssetMap.get(selectedShot.voiceAssetId)?.name ?? "เสียงพากย์"}
                           </p>
                           <p className="text-[10px] font-mono text-slate-400">
-                            เริ่มที่ {(selectedShotTimelineStartSec + (selectedShot.voiceOffsetSec || 0)).toFixed(1)} วิ · {Math.round((selectedShot.voiceVolume ?? 1) * 100)}%
+                            เริ่มที่ {(selectedShotTimelineStartSec + (selectedShot.voiceOffsetSec || 0)).toFixed(1)} วิ · {formatThaiVolumeLabel(selectedShot.voiceVolume ?? 1)}
                           </p>
                         </div>
                         <button

@@ -10,9 +10,12 @@ import {
   Search,
   ShieldCheck,
   Square,
+  Trash2,
   Upload,
 } from "lucide-react";
-import { createAudioAsset } from "@/lib/db/database";
+import { createAudioAsset, deleteAudioAsset } from "@/lib/db/database";
+import { findDuplicateAudioAsset } from "@/lib/audio/audio-utils";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   formatDurationShort,
   probeAudioDuration,
@@ -107,6 +110,9 @@ export function SoundCatalogBrowser({
   const [busyItemId, setBusyItemId] = React.useState<string | null>(null);
   const [justAddedId, setJustAddedId] = React.useState<string | null>(null);
   const [isUploading, setIsUploading] = React.useState(false);
+  const [uploadNotice, setUploadNotice] = React.useState<string | null>(null);
+  const [pendingDeleteAsset, setPendingDeleteAsset] =
+    React.useState<AudioAsset | null>(null);
 
   const previewAudioRef = React.useRef<HTMLAudioElement | null>(null);
   const previewUrlRef = React.useRef<string | null>(null);
@@ -257,18 +263,32 @@ export function SoundCatalogBrowser({
     setIsUploading(true);
     try {
       const durationSec = await probeAudioDuration(file);
-      const cleanName = file.name.replace(/\.[^/.]+$/, "");
-      const created = await createAudioAsset({
-        name: cleanName || file.name,
-        category: "bgm",
-        mimeType: file.type || "audio/mpeg",
+      const cleanName = file.name.replace(/\.[^/.]+$/, "") || file.name;
+      const existing = findDuplicateAudioAsset(audioAssets, {
+        name: cleanName,
+        sizeBytes: file.size,
         durationSec,
-        blob: file,
       });
+
+      const targetAsset =
+        existing ??
+        (await createAudioAsset({
+          name: cleanName,
+          category: "bgm",
+          mimeType: file.type || "audio/mpeg",
+          durationSec,
+          blob: file,
+        }));
+
+      if (existing) {
+        setUploadNotice("ใช้ไฟล์เสียงที่มีอยู่แล้วในคลัง");
+        window.setTimeout(() => setUploadNotice(null), 2800);
+      }
+
       if (mode === "editor" && onAddTrackToTimeline) {
-        onAddTrackToTimeline(created, { startTimeSec: 0, trackType: "bgm" });
+        onAddTrackToTimeline(targetAsset, { startTimeSec: 0, trackType: "bgm" });
       } else {
-        onSavedToLibrary?.(created);
+        onSavedToLibrary?.(targetAsset);
       }
     } finally {
       setIsUploading(false);
@@ -310,6 +330,15 @@ export function SoundCatalogBrowser({
       </div>
 
       {/* Thai Search Input */}
+      {uploadNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-cyan-500/40 bg-cyan-950/35 px-2.5 py-1.5 text-[11px] text-cyan-200"
+        >
+          {uploadNotice}
+        </div>
+      )}
       <div className="relative">
         <Search className="h-3.5 w-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
@@ -547,6 +576,15 @@ export function SoundCatalogBrowser({
                           เพิ่ม
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteAsset(asset)}
+                        aria-label={`ลบไฟล์เสียง ${asset.name}`}
+                        title="ลบไฟล์เสียงออกจากคลัง"
+                        className="h-6 w-6 rounded hover:bg-rose-950/50 text-slate-400 hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     </div>
                   </div>
                 );
@@ -555,6 +593,26 @@ export function SoundCatalogBrowser({
           )}
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteAsset)}
+        title="ยืนยันลบไฟล์เสียงออกจากคลัง?"
+        description={
+          pendingDeleteAsset
+            ? `ต้องการลบ "${pendingDeleteAsset.name}" ออกจากไฟล์ในเครื่องใช่หรือไม่?`
+            : ""
+        }
+        confirmLabel="ยืนยันลบไฟล์เสียง"
+        onConfirm={async () => {
+          if (!pendingDeleteAsset) return;
+          if (previewingId === pendingDeleteAsset.id) {
+            stopPreview();
+          }
+          await deleteAudioAsset(pendingDeleteAsset.id);
+          setPendingDeleteAsset(null);
+        }}
+        onCancel={() => setPendingDeleteAsset(null)}
+      />
     </div>
   );
 }

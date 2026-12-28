@@ -56,7 +56,10 @@ import {
   reindexShots,
   reorderShots,
 } from "@/lib/video/media-helpers";
-import { computeSplitPoints } from "@/lib/video/editor-math";
+import {
+  computePostDeleteState,
+  computeSplitPoints,
+} from "@/lib/video/editor-math";
 import {
   isImageFile,
   optimizeImageForEditor,
@@ -1350,14 +1353,30 @@ export function EditorView() {
     (shotId: string) => {
       if (!activeProject) return;
       setIsPlaying(false);
-      const remaining = reindexShots(sortedShots.filter((s) => s.id !== shotId));
-      void patchProject({ shots: remaining });
-      if (selectedShotId === shotId) {
-        setSelectedShotId(remaining[0]?.id ?? null);
+      const next = computePostDeleteState(sortedShots, shotId, currentTimeSec);
+      void patchProject({ shots: next.remainingShots });
+      setSelectedShotId(next.nextSelectedShotId);
+      setCurrentTimeSec(next.nextPlayheadSec);
+
+      if (next.nextSelectedShotId) {
+        triggerTimelineFocus({
+          targetTimeSec: next.nextPlayheadSec,
+          targetLane: "v1",
+          highlightItemId: next.nextSelectedShotId,
+          toastMessageTh: "ลบคลิปแล้ว (กดย้อนกลับเพื่อกู้คืนได้)",
+        });
+      } else {
+        showEditorToast("ลบคลิปแล้ว (กดย้อนกลับเพื่อกู้คืนได้)");
       }
-      setCurrentTimeSec(0);
     },
-    [activeProject, sortedShots, selectedShotId, patchProject]
+    [
+      activeProject,
+      sortedShots,
+      currentTimeSec,
+      patchProject,
+      triggerTimelineFocus,
+      showEditorToast,
+    ]
   );
 
   const handleAddBgmTrack = React.useCallback(

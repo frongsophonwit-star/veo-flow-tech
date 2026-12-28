@@ -9,7 +9,8 @@ import {
   Square,
   Volume2,
 } from "lucide-react";
-import { createAudioAsset } from "@/lib/db/database";
+import { createAudioAsset, db } from "@/lib/db/database";
+import { findDuplicateAudioAsset } from "@/lib/audio/audio-utils";
 import { extractAudioFromVideo } from "@/lib/audio/extract-audio";
 import {
   TTS_MAX_CHARS,
@@ -95,15 +96,26 @@ export function VoiceoverExtrasPanel({
         setExtractProgress(pct);
       });
       const baseName = file.name.replace(/\.[^/.]+$/, "").trim() || "เสียงจากวิดีโอ";
-      const created = await createAudioAsset({
-        name: `เสียง: ${baseName}`,
-        category: "voice",
-        mimeType: extracted.mimeType,
+      const assetName = `เสียง: ${baseName}`;
+      const existingList = await db.audioAssets.toArray();
+      const duplicate = findDuplicateAudioAsset(existingList, {
+        name: assetName,
+        sizeBytes: extracted.blob.size,
         durationSec: extracted.durationSec,
-        blob: extracted.blob,
       });
-      const msg = "ดึงเสียงจากวิดีโอและวางลงไทม์ไลน์ (A1) แล้ว";
-      onPlaceVoiceAsset(created, msg);
+      const targetAsset =
+        duplicate ??
+        (await createAudioAsset({
+          name: assetName,
+          category: "voice",
+          mimeType: extracted.mimeType,
+          durationSec: extracted.durationSec,
+          blob: extracted.blob,
+        }));
+      const msg = duplicate
+        ? "ใช้ไฟล์เสียงที่มีอยู่แล้วในคลัง และวางลงไทม์ไลน์ (A1) แล้ว"
+        : "ดึงเสียงจากวิดีโอและวางลงไทม์ไลน์ (A1) แล้ว";
+      onPlaceVoiceAsset(targetAsset, msg);
       flashSuccess(msg);
     } catch (err) {
       setExtractError(

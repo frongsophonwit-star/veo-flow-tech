@@ -47,6 +47,7 @@ import {
 import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
 import { NumericInput } from "./numeric-input";
 import { computeFitAudioToVideo } from "@/lib/video/editor-math";
+import { formatThaiVolumeLabel } from "@/lib/audio/audio-utils";
 import type {
   AudioAsset,
   AudioAssetCategory,
@@ -69,6 +70,84 @@ function EmptyShotNotice({ message }: { message: string }) {
       <p className="text-sm font-medium text-slate-300">ยังไม่ได้เลือกช็อต</p>
       <p className="text-xs text-slate-500">{message}</p>
     </div>
+  );
+}
+
+/**
+ * High-responsiveness range slider that keeps visual drag smooth via local state
+ * and commits to Dexie only on pointer release / blur / key release (preventing mobile lag).
+ */
+function SmoothRangeInput({
+  value,
+  min,
+  max,
+  step,
+  disabled,
+  ariaLabel,
+  className,
+  onCommit,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  disabled?: boolean;
+  ariaLabel?: string;
+  className?: string;
+  onCommit: (nextVal: number) => void;
+}) {
+  const [dragging, setDragging] = React.useState(false);
+  const [localVal, setLocalVal] = React.useState(value);
+  const latestValRef = React.useRef(value);
+  const dirtyRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!dragging) {
+      setLocalVal(value);
+      latestValRef.current = value;
+      dirtyRef.current = false;
+    }
+  }, [value, dragging]);
+
+  const flush = () => {
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    onCommit(latestValRef.current);
+  };
+
+  return (
+    <input
+      type="range"
+      aria-label={ariaLabel}
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={localVal}
+      onPointerDown={() => setDragging(true)}
+      onChange={(e) => {
+        const next = parseFloat(e.target.value);
+        if (Number.isFinite(next)) {
+          setLocalVal(next);
+          latestValRef.current = next;
+          dirtyRef.current = true;
+        }
+      }}
+      onPointerUp={() => {
+        setDragging(false);
+        flush();
+      }}
+      onTouchEnd={() => {
+        setDragging(false);
+        flush();
+      }}
+      onBlur={() => {
+        setDragging(false);
+        flush();
+      }}
+      onKeyUp={() => flush()}
+      className={className}
+    />
   );
 }
 
@@ -627,22 +706,20 @@ export function ShotAudioPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          <input
-            type="range"
+          <SmoothRangeInput
+            ariaLabel="ระดับเสียงต้นฉบับของคลิป"
             min={0}
             max={2}
             step={0.05}
             disabled={selectedShot.muted}
             value={selectedShot.volume}
-            onChange={(e) =>
-              onUpdateShot(selectedShot.id, {
-                volume: parseFloat(e.target.value),
-              })
+            onCommit={(val) =>
+              onUpdateShot(selectedShot.id, { volume: val })
             }
             className="flex-1 accent-blue-500"
           />
-          <span className="text-xs font-mono text-slate-300 w-11 text-right">
-            {Math.round(selectedShot.volume * 100)}%
+          <span className="text-xs font-mono text-slate-300 shrink-0 text-right">
+            {formatThaiVolumeLabel(selectedShot.volume)}
           </span>
         </div>
 
@@ -830,19 +907,17 @@ export function ShotAudioPanel({
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>ระดับเสียงพากย์</span>
                 <span className="font-mono">
-                  {Math.round(selectedShot.voiceVolume * 100)}%
+                  {formatThaiVolumeLabel(selectedShot.voiceVolume)}
                 </span>
               </div>
-              <input
-                type="range"
+              <SmoothRangeInput
+                ariaLabel="ระดับเสียงพากย์"
                 min={0}
                 max={2}
                 step={0.05}
                 value={selectedShot.voiceVolume}
-                onChange={(e) =>
-                  onUpdateShot(selectedShot.id, {
-                    voiceVolume: parseFloat(e.target.value),
-                  })
+                onCommit={(val) =>
+                  onUpdateShot(selectedShot.id, { voiceVolume: val })
                 }
                 className="w-full accent-blue-400"
               />
@@ -1481,18 +1556,16 @@ export function BgmSfxPanel({
                     </label>
                     <label className="space-y-1">
                       <span className="text-[11px] text-slate-400">
-                        ความดัง ({Math.round(track.volume * 100)}%)
+                        ความดัง ({formatThaiVolumeLabel(track.volume)})
                       </span>
-                      <input
-                        type="range"
+                      <SmoothRangeInput
+                        ariaLabel="ระดับความดังแทร็กเสียง"
                         min={0}
                         max={2}
                         step={0.05}
                         value={track.volume}
-                        onChange={(e) =>
-                          onUpdateBgmTrack(track.id, {
-                            volume: parseFloat(e.target.value),
-                          })
+                        onCommit={(val) =>
+                          onUpdateBgmTrack(track.id, { volume: val })
                         }
                         className="w-full mt-1.5 accent-emerald-500"
                       />

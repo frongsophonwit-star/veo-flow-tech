@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import {
+  Copy,
   Film,
   Maximize2,
   Mic,
@@ -10,6 +11,7 @@ import {
   Scissors,
   SkipBack,
   Sparkles,
+  Trash2,
   Type,
   ZoomIn,
   ZoomOut,
@@ -52,6 +54,8 @@ interface MobileTimelineProps {
   onSeekTime: (timeSec: number) => void;
   onSelectShotAndSeek: (shotId: string) => void;
   onSplitAtPlayhead: () => void;
+  onDuplicateActiveShot?: () => void;
+  onDeleteActiveShot?: () => void;
   onAddClipClick: () => void;
   onSelectTextShot: (shotId: string) => void;
   onAddTextAtActiveShot?: () => void;
@@ -130,6 +134,8 @@ export function MobileTimeline({
   onSeekTime,
   onSelectShotAndSeek,
   onSplitAtPlayhead,
+  onDuplicateActiveShot,
+  onDeleteActiveShot,
   onAddClipClick,
   onSelectTextShot,
   onAddTextAtActiveShot,
@@ -246,18 +252,23 @@ export function MobileTimeline({
 
   return (
     <div
-      className="rounded-xl border border-slate-800/90 bg-[#0B101D] overflow-hidden select-none"
+      className={cn(
+        "bg-[#0B101D] overflow-hidden select-none",
+        compactLandscape
+          ? "h-full flex flex-col border-0 rounded-none"
+          : "rounded-xl border border-slate-800/90"
+      )}
       style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {/* Compact Pro Timeline Toolbar */}
+      {/* Compact Pro Timeline Toolbar (strictly locked shrink-0 in Landscape) */}
       <div
         className={cn(
-          "flex items-center justify-between gap-1.5 px-2 border-b border-slate-800/90 bg-[#0E1424]",
-          compactLandscape ? "py-1" : "py-1.5"
+          "flex items-center justify-between gap-1.5 px-2 border-b border-slate-800/90 bg-[#0E1424] shrink-0 overflow-x-auto no-scrollbar",
+          compactLandscape ? "h-8 py-0.5" : "py-1.5"
         )}
       >
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex items-center gap-1 min-w-0 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -265,7 +276,10 @@ export function MobileTimeline({
               if (scrollRef.current) scrollRef.current.scrollLeft = 0;
             }}
             title="ข้ามหัวอ่านกลับไปที่ 00:00"
-            className="h-8 px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-mono text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className={cn(
+              "px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-mono text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer",
+              compactLandscape ? "h-7" : "min-h-[36px]"
+            )}
           >
             <SkipBack className="h-3 w-3" />
             00:00
@@ -274,20 +288,56 @@ export function MobileTimeline({
             type="button"
             disabled={sortedShots.length === 0}
             onClick={onSplitAtPlayhead}
-            className="h-8 px-2 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-[11px] font-medium text-blue-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className={cn(
+              "px-2 rounded-lg border border-blue-500/35 bg-blue-600/20 hover:bg-blue-600/30 disabled:opacity-40 text-[11px] font-medium text-blue-200 inline-flex items-center gap-1 shrink-0 cursor-pointer",
+              compactLandscape ? "h-7" : "min-h-[36px]"
+            )}
           >
             <Scissors className="h-3.5 w-3.5" />
             แบ่งครึ่ง
           </button>
+          {onDuplicateActiveShot && (
+            <button
+              type="button"
+              disabled={sortedShots.length === 0 || !selectedShotId}
+              onClick={onDuplicateActiveShot}
+              title="ทำซ้ำคลิปที่เลือก"
+              className={cn(
+                "px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-[11px] font-medium text-slate-200 inline-flex items-center gap-1 shrink-0 cursor-pointer",
+                compactLandscape ? "h-7" : "min-h-[36px]"
+              )}
+            >
+              <Copy className="h-3 w-3" />
+              ทำซ้ำ
+            </button>
+          )}
+          {onDeleteActiveShot && (
+            <button
+              type="button"
+              disabled={sortedShots.length === 0 || !selectedShotId}
+              onClick={onDeleteActiveShot}
+              title="ลบคลิปที่เลือก"
+              className={cn(
+                "px-2 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/50 disabled:opacity-40 text-[11px] font-medium text-rose-200 inline-flex items-center gap-1 shrink-0 cursor-pointer",
+                compactLandscape ? "h-7" : "min-h-[36px]"
+              )}
+            >
+              <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+              ลบ
+            </button>
+          )}
           <button
             type="button"
             onClick={onAddClipClick}
-            className="h-8 px-2 rounded-lg border border-cyan-500/35 bg-cyan-600/15 hover:bg-cyan-600/25 text-[11px] font-medium text-cyan-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            className={cn(
+              "px-2 rounded-lg border border-cyan-500/35 bg-cyan-600/15 hover:bg-cyan-600/25 text-[11px] font-medium text-cyan-200 inline-flex items-center gap-1 shrink-0 cursor-pointer",
+              compactLandscape ? "h-7" : "min-h-[36px]"
+            )}
           >
             <Plus className="h-3.5 w-3.5" />
             แทรกคลิป
           </button>
-          <span className="text-[10px] font-mono text-slate-400 tabular-nums truncate">
+          <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0 px-1">
             {formatTimecode(currentTimeSec)} / {formatTimecode(totalDurationSec)}
           </span>
         </div>
@@ -299,7 +349,10 @@ export function MobileTimeline({
             onClick={() =>
               setPxPerSec((p) => Math.max(MIN_PX_PER_SEC, p - 6))
             }
-            className="h-8 w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
+            className={cn(
+              "w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer",
+              compactLandscape ? "h-7" : "h-8"
+            )}
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
@@ -309,7 +362,10 @@ export function MobileTimeline({
             onClick={() =>
               setPxPerSec((p) => Math.min(MAX_PX_PER_SEC, p + 6))
             }
-            className="h-8 w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer"
+            className={cn(
+              "w-7 rounded-lg border border-slate-800 bg-slate-900 text-slate-300 flex items-center justify-center cursor-pointer",
+              compactLandscape ? "h-7" : "h-8"
+            )}
           >
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
@@ -317,7 +373,10 @@ export function MobileTimeline({
             type="button"
             onClick={handleFitToScreen}
             title="ปรับซูมให้พอดีหน้าจอ"
-            className="h-8 px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-medium text-cyan-200 inline-flex items-center gap-1 cursor-pointer"
+            className={cn(
+              "px-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-[10px] font-medium text-cyan-200 inline-flex items-center gap-1 cursor-pointer",
+              compactLandscape ? "h-7" : "h-8"
+            )}
           >
             <Maximize2 className="h-3 w-3" />
             พอดีจอ
@@ -326,7 +385,12 @@ export function MobileTimeline({
       </div>
 
       {/* Left Track Labels + Right Synchronized Scrollable Tracks */}
-      <div className="flex">
+      <div
+        className={cn(
+          "flex",
+          compactLandscape && "flex-1 min-h-0 overflow-y-auto"
+        )}
+      >
         {/* Compact Fixed Track Labels */}
         <div className="w-16 shrink-0 border-r border-slate-800/90 bg-[#0A0F1C] text-[10px] font-semibold text-slate-400">
           <div className="h-7 border-b border-slate-800/80 flex items-center justify-center text-[9px] font-mono text-slate-500">

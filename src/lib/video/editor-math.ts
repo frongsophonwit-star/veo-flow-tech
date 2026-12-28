@@ -178,3 +178,65 @@ export function computeFitAudioToVideo(params: {
     effectiveDurationSec: remaining,
   };
 }
+
+export interface PostDeleteState {
+  remainingShots: EditorShot[];
+  nextSelectedShotId: string | null;
+  nextPlayheadSec: number;
+  newTotalDurationSec: number;
+}
+
+/**
+ * Computes safe post-deletion editor state:
+ * - Removes `deletedShotId` and reindexes remaining shots
+ * - Selects the adjacent remaining shot (or null if empty)
+ * - Clamps playhead strictly within [0, newTotalDurationSec] and jumps to the
+ *   new active shot's start so the preview and timeline never strand on empty space
+ */
+export function computePostDeleteState(
+  shots: EditorShot[],
+  deletedShotId: string,
+  currentTimeSec: number
+): PostDeleteState {
+  const sorted = [...shots].sort((a, b) => a.order - b.order);
+  const deletedIdx = sorted.findIndex((s) => s.id === deletedShotId);
+  const remainingShots = sorted
+    .filter((s) => s.id !== deletedShotId)
+    .map((s, idx) => ({ ...s, order: idx }));
+
+  if (remainingShots.length === 0) {
+    return {
+      remainingShots: [],
+      nextSelectedShotId: null,
+      nextPlayheadSec: 0,
+      newTotalDurationSec: 0,
+    };
+  }
+
+  const nextIdx =
+    deletedIdx >= 0
+      ? Math.min(deletedIdx, remainingShots.length - 1)
+      : 0;
+  const nextShot = remainingShots[nextIdx];
+  const { items, totalDurationSec } = computeTimelineLayout(remainingShots);
+  const nextTiming = items[nextIdx] ?? items[0];
+
+  const safeCurrent = Number.isFinite(currentTimeSec)
+    ? Math.max(0, currentTimeSec)
+    : 0;
+  const targetStart = nextTiming?.timelineStartSec ?? 0;
+  const nextPlayheadSec = Math.max(
+    0,
+    Math.min(
+      totalDurationSec,
+      deletedIdx >= 0 ? targetStart : Math.min(safeCurrent, totalDurationSec)
+    )
+  );
+
+  return {
+    remainingShots,
+    nextSelectedShotId: nextShot.id,
+    nextPlayheadSec,
+    newTotalDurationSec: totalDurationSec,
+  };
+}
