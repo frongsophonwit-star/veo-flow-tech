@@ -5,6 +5,9 @@ import {
   Gauge,
   Maximize,
   Mic,
+  Minus,
+  Play,
+  Plus,
   Repeat,
   RotateCcw,
   Scissors,
@@ -46,7 +49,13 @@ import {
 } from "@/features/audio/sound-catalog-browser";
 import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
 import { NumericInput } from "./numeric-input";
-import { computeFitAudioToVideo } from "@/lib/video/editor-math";
+import { TouchRangeSlider } from "./touch-range-slider";
+import {
+  computeAudioOverflowSec,
+  computeFitAudioToVideo,
+  computeRestoreAudioDuration,
+  formatTrimSpeedSummaryThai,
+} from "@/lib/video/editor-math";
 import { formatThaiVolumeLabel } from "@/lib/audio/audio-utils";
 import type {
   AudioAsset,
@@ -73,84 +82,6 @@ function EmptyShotNotice({ message }: { message: string }) {
   );
 }
 
-/**
- * High-responsiveness range slider that keeps visual drag smooth via local state
- * and commits to Dexie only on pointer release / blur / key release (preventing mobile lag).
- */
-function SmoothRangeInput({
-  value,
-  min,
-  max,
-  step,
-  disabled,
-  ariaLabel,
-  className,
-  onCommit,
-}: {
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  disabled?: boolean;
-  ariaLabel?: string;
-  className?: string;
-  onCommit: (nextVal: number) => void;
-}) {
-  const [dragging, setDragging] = React.useState(false);
-  const [localVal, setLocalVal] = React.useState(value);
-  const latestValRef = React.useRef(value);
-  const dirtyRef = React.useRef(false);
-
-  React.useEffect(() => {
-    if (!dragging) {
-      setLocalVal(value);
-      latestValRef.current = value;
-      dirtyRef.current = false;
-    }
-  }, [value, dragging]);
-
-  const flush = () => {
-    if (!dirtyRef.current) return;
-    dirtyRef.current = false;
-    onCommit(latestValRef.current);
-  };
-
-  return (
-    <input
-      type="range"
-      aria-label={ariaLabel}
-      min={min}
-      max={max}
-      step={step}
-      disabled={disabled}
-      value={localVal}
-      onPointerDown={() => setDragging(true)}
-      onChange={(e) => {
-        const next = parseFloat(e.target.value);
-        if (Number.isFinite(next)) {
-          setLocalVal(next);
-          latestValRef.current = next;
-          dirtyRef.current = true;
-        }
-      }}
-      onPointerUp={() => {
-        setDragging(false);
-        flush();
-      }}
-      onTouchEnd={() => {
-        setDragging(false);
-        flush();
-      }}
-      onBlur={() => {
-        setDragging(false);
-        flush();
-      }}
-      onKeyUp={() => flush()}
-      className={className}
-    />
-  );
-}
-
 // ============================================================================
 // 1. Trim + Speed Panel (optionally includes Transition for Desktop)
 // ============================================================================
@@ -160,17 +91,21 @@ export function TrimSpeedPanel({
   shotIndex,
   includeTransition = false,
   shotTimelineStartSec,
+  currentTimeSec,
   onSeekPreview,
   onUpdateShot,
   onSplitShot,
+  onShowToast,
 }: {
   selectedShot: EditorShot | null;
   shotIndex: number;
   includeTransition?: boolean;
   shotTimelineStartSec?: number;
+  currentTimeSec?: number;
   onSeekPreview?: (timelineTimeSec: number) => void;
   onUpdateShot: (shotId: string, patch: Partial<EditorShot>) => void;
   onSplitShot?: (shotId: string) => void;
+  onShowToast?: (msg: string) => void;
 }) {
   if (!selectedShot) {
     return (
@@ -259,17 +194,163 @@ export function TrimSpeedPanel({
         </div>
       </div>
 
-      {/* Trim Controls */}
+      {/* Image Shot Duration Controls OR Video Trim Controls */}
+      {selectedShot.mediaType === "image" ? (
+        <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/15 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-cyan-100">
+              ความยาวการแสดงภาพ (1–15 วิ)
+            </span>
+            <div className="flex items-center gap-1">
+              <NumericInput
+                ariaLabel="ความยาวการแสดงภาพ (วินาที)"
+                value={effectiveDur}
+                min={1}
+                max={15}
+                decimals={1}
+                onCommit={(val) => {
+                  const clamped = Math.min(15, Math.max(1, val));
+                  onUpdateShot(selectedShot.id, {
+                    durationSec: 15,
+                    trimStartSec: 0,
+                    trimEndSec: clamped,
+                  });
+                  onShowToast?.(`ความยาวภาพ: ${clamped.toFixed(1)} วิ`);
+                }}
+                className="w-16 h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-right font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+              />
+              <span className="text-xs text-slate-400">วิ</span>
+            </div>
+          </div>
+
+          <TouchRangeSlider
+            ariaLabel="ความยาวการแสดงภาพ"
+            min={1}
+            max={15}
+            step={0.5}
+            showSteppers
+            value={Math.min(15, Math.max(1, effectiveDur))}
+            onCommit={(val) =>
+              onUpdateShot(selectedShot.id, {
+                durationSec: 15,
+                trimStartSec: 0,
+                trimEndSec: Math.min(15, Math.max(1, val)),
+              })
+            }
+            className="w-full accent-cyan-400"
+          />
+
+          <div className="grid grid-cols-4 gap-1.5">
+            {[2, 4, 6, 8].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateShot(selectedShot.id, {
+                    durationSec: 15,
+                    trimStartSec: 0,
+                    trimEndSec: sec,
+                  });
+                  onShowToast?.(`ความยาวภาพ: ${sec} วิ`);
+                }}
+                className={cn(
+                  "min-h-9 rounded-lg border text-xs font-mono font-semibold touch-manipulation cursor-pointer transition-colors",
+                  Math.abs(effectiveDur - sec) < 0.05
+                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
+                    : "border-slate-800 bg-slate-900/70 text-slate-300 hover:text-white"
+                )}
+              >
+                {sec} วิ
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : (
       <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <Scissors className="h-3.5 w-3.5 text-blue-400" />
             ตัดหัว-ท้ายคลิป (Trim)
           </span>
-          <span className="text-[11px] font-mono text-slate-400">
-            ต้นฉบับ {sourceDurationSec.toFixed(1)} วิ
+          <span
+            className={cn(
+              "text-[11px] font-mono",
+              Math.abs(currentSpeed - 1) >= 0.01
+                ? "text-amber-300"
+                : "text-slate-400"
+            )}
+          >
+            {formatTrimSpeedSummaryThai(
+              sourceDurationSec,
+              effectiveDur,
+              currentSpeed
+            )}
           </span>
         </div>
+
+        {/* Live Playhead Marker on Trim Range Bar */}
+        {sourceDurationSec > 0 && (
+          <div className="space-y-1">
+            <div className="relative h-2.5 w-full rounded-full bg-slate-800/90 overflow-hidden">
+              <div
+                className="absolute top-0 bottom-0 bg-blue-500/45 border-x border-blue-400"
+                style={{
+                  left: `${Math.min(100, (trimStartSec / sourceDurationSec) * 100)}%`,
+                  width: `${Math.max(
+                    2,
+                    ((trimEndSec - trimStartSec) / sourceDurationSec) * 100
+                  )}%`,
+                }}
+              />
+              {shotTimelineStartSec !== undefined &&
+                currentTimeSec !== undefined && (
+                  <div
+                    aria-hidden="true"
+                    title="ตำแหน่งหัวอ่านปัจจุบันบนคลิปนี้"
+                    className="absolute top-0 bottom-0 w-1 bg-cyan-300 shadow-[0_0_6px_rgba(34,211,238,0.9)]"
+                    style={{
+                      left: `${Math.max(
+                        0,
+                        Math.min(
+                          98,
+                          ((trimStartSec +
+                            Math.max(
+                              0,
+                              Math.min(
+                                effectiveDur,
+                                currentTimeSec - shotTimelineStartSec
+                              )
+                            ) *
+                              currentSpeed) /
+                            sourceDurationSec) *
+                            100
+                        )
+                      )}%`,
+                    }}
+                  />
+                )}
+            </div>
+            {shotTimelineStartSec !== undefined &&
+              currentTimeSec !== undefined && (
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                  <span>ช่วงคลิป: {trimStartSec.toFixed(1)}–{trimEndSec.toFixed(1)} วิ</span>
+                  <span className="text-cyan-300">
+                    หัวอ่าน:{" "}
+                    {Math.max(
+                      0,
+                      Math.min(
+                        effectiveDur,
+                        currentTimeSec - shotTimelineStartSec
+                      )
+                    ).toFixed(1)}{" "}
+                    วิ
+                  </span>
+                </div>
+              )}
+          </div>
+        )}
 
         <div className="space-y-1">
           <div className="flex items-center justify-between text-xs text-slate-400">
@@ -287,13 +368,13 @@ export function TrimSpeedPanel({
               <span>วิ</span>
             </div>
           </div>
-          <input
-            type="range"
+          <TouchRangeSlider
+            ariaLabel="เลื่อนจุดเริ่มต้น"
             min={0}
             max={Math.max(0.2, sourceDurationSec)}
             step={0.1}
             value={trimStartSec}
-            onChange={(e) => clampTrimStart(parseFloat(e.target.value))}
+            onCommit={(val) => clampTrimStart(val)}
             className="w-full accent-blue-500"
           />
         </div>
@@ -314,17 +395,18 @@ export function TrimSpeedPanel({
               <span>วิ</span>
             </div>
           </div>
-          <input
-            type="range"
+          <TouchRangeSlider
+            ariaLabel="เลื่อนจุดสิ้นสุด"
             min={0}
             max={Math.max(0.2, sourceDurationSec)}
             step={0.1}
             value={trimEndSec}
-            onChange={(e) => clampTrimEnd(parseFloat(e.target.value))}
+            onCommit={(val) => clampTrimEnd(val)}
             className="w-full accent-blue-500"
           />
         </div>
       </div>
+      )}
 
       {/* 1-Click Frame Fit (พอดีกรอบ / เต็มจอ / พื้นหลังเบลอ) */}
       <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-2">
@@ -345,11 +427,14 @@ export function TrimSpeedPanel({
               <button
                 key={opt.id}
                 type="button"
-                onClick={() =>
-                  onUpdateShot(selectedShot.id, { frameFit: opt.id })
-                }
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateShot(selectedShot.id, { frameFit: opt.id });
+                  onShowToast?.(`การจัดวางกรอบภาพ: ${opt.label}`);
+                }}
                 className={cn(
-                  "min-h-9 lg:min-h-8 rounded-lg border px-1.5 text-xs font-medium transition-colors cursor-pointer",
+                  "min-h-10 lg:min-h-8 rounded-lg border px-1.5 text-xs font-medium transition-colors touch-manipulation cursor-pointer",
                   active
                     ? "border-blue-400 bg-blue-600/25 text-blue-100"
                     : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
@@ -362,16 +447,34 @@ export function TrimSpeedPanel({
         </div>
       </div>
 
-      {/* Speed Control */}
+      {/* Speed Control (video shots only) */}
+      {selectedShot.mediaType !== "image" && (
       <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
             <Gauge className="h-3.5 w-3.5 text-cyan-400" />
             ความเร็วคลิป (Speed)
           </span>
-          <span className="text-xs font-mono text-cyan-300">
-            {currentSpeed}x
-          </span>
+          <div className="flex items-center gap-1.5">
+            {Math.abs(currentSpeed - 1) >= 0.01 && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateShot(selectedShot.id, { speed: 1 });
+                  const nextEff = Math.max(0.1, trimEndSec - trimStartSec);
+                  onShowToast?.(`ความเร็วคลิป: 1x (${nextEff.toFixed(1)} วิ)`);
+                }}
+                className="h-6 px-2 rounded border border-amber-400/50 bg-amber-500/20 hover:bg-amber-500/30 text-[10px] font-semibold text-amber-200 touch-manipulation cursor-pointer"
+              >
+                รีเซ็ต 1x
+              </button>
+            )}
+            <span className="text-xs font-mono text-cyan-300">
+              {currentSpeed}x
+            </span>
+          </div>
         </div>
         <div className="grid grid-cols-6 gap-1.5">
           {SPEED_OPTIONS.map((spd) => {
@@ -380,9 +483,20 @@ export function TrimSpeedPanel({
               <button
                 key={spd}
                 type="button"
-                onClick={() => onUpdateShot(selectedShot.id, { speed: spd })}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdateShot(selectedShot.id, { speed: spd });
+                  const nextEff = Math.max(
+                    0.1,
+                    (trimEndSec - trimStartSec) / spd
+                  );
+                  onShowToast?.(
+                    `ความเร็วคลิป: ${spd}x (${nextEff.toFixed(1)} วิ)`
+                  );
+                }}
                 className={cn(
-                  "min-h-10 lg:min-h-8 rounded-lg border text-xs font-mono font-semibold transition-colors cursor-pointer",
+                  "min-h-10 lg:min-h-8 rounded-lg border text-xs font-mono font-semibold transition-colors touch-manipulation cursor-pointer",
                   active
                     ? "border-cyan-400 bg-cyan-500/20 text-cyan-200"
                     : "border-slate-800 bg-slate-900/70 text-slate-400 hover:text-slate-100"
@@ -394,6 +508,7 @@ export function TrimSpeedPanel({
           })}
         </div>
       </div>
+      )}
 
       {includeTransition && (
         <TransitionPanel
@@ -470,16 +585,14 @@ export function TransitionPanel({
               {transitionDur.toFixed(1)} วิ
             </span>
           </div>
-          <input
-            type="range"
+          <TouchRangeSlider
+            ariaLabel="ระยะเวลาทรานซิชัน"
             min={0.3}
             max={1.0}
             step={0.1}
             value={transitionDur}
-            onChange={(e) =>
-              onUpdateShot(selectedShot.id, {
-                transitionDurationSec: parseFloat(e.target.value),
-              })
+            onCommit={(val) =>
+              onUpdateShot(selectedShot.id, { transitionDurationSec: val })
             }
             className="w-full accent-purple-400"
           />
@@ -706,7 +819,7 @@ export function ShotAudioPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          <SmoothRangeInput
+          <TouchRangeSlider
             ariaLabel="ระดับเสียงต้นฉบับของคลิป"
             min={0}
             max={2}
@@ -723,54 +836,58 @@ export function ShotAudioPanel({
           </span>
         </div>
 
-        {/* Audio Fade In / Fade Out */}
-        <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-800/80">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>เฟดเสียงเข้า</span>
-              <span className="font-mono text-slate-200">
-                {fadeInSec.toFixed(1)} วิ
-              </span>
+        {/* Audio Fade In / Fade Out (Progressive Disclosure) */}
+        <details className="group pt-1 border-t border-white/[0.08]">
+          <summary className="list-none flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-sky-200 cursor-pointer py-1 select-none">
+            <span>ปรับละเอียด (เฟดเสียงเข้า-ออก) ▾</span>
+            <span className="font-mono tabular-nums text-[10px] text-slate-500">
+              {fadeInSec.toFixed(1)} / {fadeOutSec.toFixed(1)} วิ
+            </span>
+          </summary>
+          <div className="grid grid-cols-2 gap-3 pt-2">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>เฟดเสียงเข้า</span>
+                <span className="font-mono tabular-nums text-slate-200">
+                  {fadeInSec.toFixed(1)} วิ
+                </span>
+              </div>
+              <TouchRangeSlider
+                ariaLabel="เฟดเสียงเข้า"
+                min={0}
+                max={2}
+                step={0.1}
+                disabled={selectedShot.muted}
+                value={fadeInSec}
+                onCommit={(val) =>
+                  onUpdateShot(selectedShot.id, { audioFadeInSec: val })
+                }
+                className="w-full accent-sky-300"
+              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={2}
-              step={0.1}
-              disabled={selectedShot.muted}
-              value={fadeInSec}
-              onChange={(e) =>
-                onUpdateShot(selectedShot.id, {
-                  audioFadeInSec: parseFloat(e.target.value),
-                })
-              }
-              className="w-full accent-blue-400"
-            />
-          </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>เฟดเสียงออก</span>
-              <span className="font-mono text-slate-200">
-                {fadeOutSec.toFixed(1)} วิ
-              </span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>เฟดเสียงออก</span>
+                <span className="font-mono tabular-nums text-slate-200">
+                  {fadeOutSec.toFixed(1)} วิ
+                </span>
+              </div>
+              <TouchRangeSlider
+                ariaLabel="เฟดเสียงออก"
+                min={0}
+                max={2}
+                step={0.1}
+                disabled={selectedShot.muted}
+                value={fadeOutSec}
+                onCommit={(val) =>
+                  onUpdateShot(selectedShot.id, { audioFadeOutSec: val })
+                }
+                className="w-full accent-sky-300"
+              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={2}
-              step={0.1}
-              disabled={selectedShot.muted}
-              value={fadeOutSec}
-              onChange={(e) =>
-                onUpdateShot(selectedShot.id, {
-                  audioFadeOutSec: parseFloat(e.target.value),
-                })
-              }
-              className="w-full accent-blue-400"
-            />
           </div>
-        </div>
+        </details>
       </div>
 
       {/* Per-Shot Thai Voiceover + Live Mic Record */}
@@ -888,16 +1005,14 @@ export function ShotAudioPanel({
                   +{selectedShot.voiceOffsetSec.toFixed(1)} วิ
                 </span>
               </div>
-              <input
-                type="range"
+              <TouchRangeSlider
+                ariaLabel="ดีเลย์เริ่มพูด"
                 min={0}
                 max={Math.max(1, getShotEffectiveDuration(selectedShot))}
                 step={0.1}
                 value={selectedShot.voiceOffsetSec}
-                onChange={(e) =>
-                  onUpdateShot(selectedShot.id, {
-                    voiceOffsetSec: parseFloat(e.target.value),
-                  })
+                onCommit={(val) =>
+                  onUpdateShot(selectedShot.id, { voiceOffsetSec: val })
                 }
                 className="w-full accent-blue-400"
               />
@@ -910,7 +1025,7 @@ export function ShotAudioPanel({
                   {formatThaiVolumeLabel(selectedShot.voiceVolume)}
                 </span>
               </div>
-              <SmoothRangeInput
+              <TouchRangeSlider
                 ariaLabel="ระดับเสียงพากย์"
                 min={0}
                 max={2}
@@ -1011,70 +1126,72 @@ export function EffectsPanel({
         })}
       </div>
 
-      {/* Fine Adjustments */}
-      <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 space-y-3">
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>ความสว่าง (Brightness)</span>
-            <span className="font-mono">
-              {brightness > 0 ? `+${Math.round(brightness * 100)}` : Math.round(brightness * 100)}%
-            </span>
+      {/* Fine Adjustments (Collapsed by default under ปรับละเอียด ▾) */}
+      <details className="rounded-lg border border-white/[0.08] bg-[#0B0F18]/70 px-3 py-2">
+        <summary className="list-none flex items-center justify-between text-xs font-medium text-slate-300 hover:text-sky-200 cursor-pointer select-none">
+          <span>ปรับละเอียด (แสง · คอนทราสต์ · สีสด) ▾</span>
+          <span className="text-[10px] font-mono tabular-nums text-slate-500">
+            {Math.round(contrast * 100)}% / {Math.round(saturation * 100)}%
+          </span>
+        </summary>
+        <div className="space-y-3 pt-3">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>ความสว่าง (Brightness)</span>
+              <span className="font-mono tabular-nums">
+                {brightness > 0 ? `+${Math.round(brightness * 100)}` : Math.round(brightness * 100)}%
+              </span>
+            </div>
+            <TouchRangeSlider
+              ariaLabel="ความสว่าง"
+              min={-0.5}
+              max={0.5}
+              step={0.05}
+              value={brightness}
+              onCommit={(val) =>
+                onUpdateShot(selectedShot.id, { brightness: val })
+              }
+              className="w-full accent-sky-300"
+            />
           </div>
-          <input
-            type="range"
-            min={-0.5}
-            max={0.5}
-            step={0.05}
-            value={brightness}
-            onChange={(e) =>
-              onUpdateShot(selectedShot.id, {
-                brightness: parseFloat(e.target.value),
-              })
-            }
-            className="w-full accent-amber-400"
-          />
-        </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>คอนทราสต์ (Contrast)</span>
-            <span className="font-mono">{Math.round(contrast * 100)}%</span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>คอนทราสต์ (Contrast)</span>
+              <span className="font-mono tabular-nums">{Math.round(contrast * 100)}%</span>
+            </div>
+            <TouchRangeSlider
+              ariaLabel="คอนทราสต์"
+              min={0.5}
+              max={1.5}
+              step={0.05}
+              value={contrast}
+              onCommit={(val) =>
+                onUpdateShot(selectedShot.id, { contrast: val })
+              }
+              className="w-full accent-sky-300"
+            />
           </div>
-          <input
-            type="range"
-            min={0.5}
-            max={1.5}
-            step={0.05}
-            value={contrast}
-            onChange={(e) =>
-              onUpdateShot(selectedShot.id, {
-                contrast: parseFloat(e.target.value),
-              })
-            }
-            className="w-full accent-amber-400"
-          />
-        </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>ความอิ่มสี (Saturation)</span>
-            <span className="font-mono">{Math.round(saturation * 100)}%</span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>ความอิ่มสี (Saturation)</span>
+              <span className="font-mono tabular-nums">{Math.round(saturation * 100)}%</span>
+            </div>
+            <TouchRangeSlider
+              ariaLabel="ความอิ่มสี"
+              min={0}
+              max={2}
+              step={0.05}
+              value={saturation}
+              onCommit={(val) =>
+                onUpdateShot(selectedShot.id, { saturation: val })
+              }
+              className="w-full accent-sky-300"
+            />
           </div>
-          <input
-            type="range"
-            min={0}
-            max={2}
-            step={0.05}
-            value={saturation}
-            onChange={(e) =>
-              onUpdateShot(selectedShot.id, {
-                saturation: parseFloat(e.target.value),
-              })
-            }
-            className="w-full accent-amber-400"
-          />
         </div>
-      </div>
+      </details>
     </div>
   );
 }
@@ -1297,15 +1414,13 @@ export function TextOverlayPanel({
               {Math.round(overlay.bgOpacity * 100)}%
             </span>
           </div>
-          <input
-            type="range"
+          <TouchRangeSlider
+            ariaLabel="ความเข้มกล่องพื้นหลัง"
             min={0}
             max={1}
             step={0.05}
             value={overlay.bgOpacity}
-            onChange={(e) =>
-              patchOverlay({ bgOpacity: parseFloat(e.target.value) })
-            }
+            onCommit={(val) => patchOverlay({ bgOpacity: val })}
             className="w-full accent-sky-400"
           />
         </div>
@@ -1323,6 +1438,7 @@ export function BgmSfxPanel({
   bgmTracks,
   currentTimeSec = 0,
   totalVideoDurationSec = 0,
+  hasSpeedAdjustedShots = false,
   focusedTrackId = null,
   panelMode = "all",
   autoDucking = false,
@@ -1332,11 +1448,13 @@ export function BgmSfxPanel({
   onUpdateBgmTrack,
   onDeleteBgmTrack,
   onSwitchTrackCategory,
+  onShowToast,
 }: {
   audioAssets: AudioAsset[];
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
   totalVideoDurationSec?: number;
+  hasSpeedAdjustedShots?: boolean;
   focusedTrackId?: string | null;
   panelMode?: "all" | "bgm" | "sfx" | "mixer";
   autoDucking?: boolean;
@@ -1352,10 +1470,53 @@ export function BgmSfxPanel({
     track: EditorTrackAudio,
     nextCategory: AudioAssetCategory
   ) => void;
+  onShowToast?: (msg: string) => void;
 }) {
   const [pendingDeleteTrackId, setPendingDeleteTrackId] = React.useState<
     string | null
   >(null);
+  const [previewingTrackId, setPreviewingTrackId] = React.useState<
+    string | null
+  >(null);
+  const trackAudioElRef = React.useRef<HTMLAudioElement | null>(null);
+  const trackAudioUrlRef = React.useRef<string | null>(null);
+
+  const stopTrackPreview = React.useCallback(() => {
+    if (trackAudioElRef.current) {
+      trackAudioElRef.current.pause();
+      trackAudioElRef.current.onended = null;
+      trackAudioElRef.current.onerror = null;
+      trackAudioElRef.current.removeAttribute("src");
+      trackAudioElRef.current = null;
+    }
+    if (trackAudioUrlRef.current) {
+      URL.revokeObjectURL(trackAudioUrlRef.current);
+      trackAudioUrlRef.current = null;
+    }
+    setPreviewingTrackId(null);
+  }, []);
+
+  React.useEffect(() => {
+    return () => stopTrackPreview();
+  }, [stopTrackPreview]);
+
+  const handleToggleTrackPreview = (track: EditorTrackAudio, asset?: AudioAsset) => {
+    if (previewingTrackId === track.id) {
+      stopTrackPreview();
+      return;
+    }
+    if (!asset?.blob) return;
+    stopTrackPreview();
+    const url = URL.createObjectURL(asset.blob);
+    const el = new Audio(url);
+    el.volume = Math.min(1, Math.max(0.05, track.volume));
+    trackAudioUrlRef.current = url;
+    trackAudioElRef.current = el;
+    el.onended = () => stopTrackPreview();
+    el.onerror = () => stopTrackPreview();
+    setPreviewingTrackId(track.id);
+    void el.play().catch(() => stopTrackPreview());
+  };
   const audioMap = React.useMemo(
     () => new Map(audioAssets.map((a) => [a.id, a])),
     [audioAssets]
@@ -1413,27 +1574,26 @@ export function BgmSfxPanel({
           </label>
 
           {autoDucking && (
-            <div className="space-y-1 pt-1 border-t border-emerald-500/20">
-              <div className="flex items-center justify-between text-[11px] text-emerald-200">
-                <span>ระดับความดังเพลงขณะพูด</span>
-                <span className="font-mono">
+            <details className="pt-1 border-t border-white/[0.08]">
+              <summary className="list-none flex items-center justify-between text-[11px] text-slate-300 hover:text-sky-200 cursor-pointer py-1 select-none">
+                <span>ปรับละเอียด (ระดับความดังขณะพูด) ▾</span>
+                <span className="font-mono tabular-nums text-sky-300">
                   {Math.round(duckingLevel * 100)}%
                 </span>
+              </summary>
+              <div className="pt-2">
+                <TouchRangeSlider
+                  ariaLabel="ระดับความดังเพลงขณะพูด"
+                  min={0.15}
+                  max={0.5}
+                  step={0.05}
+                  showSteppers
+                  value={Math.min(0.5, Math.max(0.15, duckingLevel))}
+                  onCommit={(val) => onUpdateAutoDucking({ duckingLevel: val })}
+                  className="w-full accent-sky-300"
+                />
               </div>
-              <input
-                type="range"
-                min={0.15}
-                max={0.5}
-                step={0.05}
-                value={Math.min(0.5, Math.max(0.15, duckingLevel))}
-                onChange={(e) =>
-                  onUpdateAutoDucking({
-                    duckingLevel: parseFloat(e.target.value),
-                  })
-                }
-                className="w-full accent-emerald-400"
-              />
-            </div>
+            </details>
           )}
         </div>
       )}
@@ -1495,7 +1655,28 @@ export function BgmSfxPanel({
                         {track.loop ? " · วนลูปเต็มคลิป" : ""}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant={previewingTrackId === track.id ? "destructive" : "secondary"}
+                        size="sm"
+                        className="h-8 px-2 text-[10px]"
+                        disabled={!asset?.blob}
+                        onClick={() => handleToggleTrackPreview(track, asset)}
+                        aria-label={previewingTrackId === track.id ? "หยุดฟังแทร็กเสียง" : "ฟังตัวอย่างแทร็กเสียง"}
+                      >
+                        {previewingTrackId === track.id ? (
+                          <>
+                            <Square className="h-3 w-3 fill-current" />
+                            หยุด
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3 w-3" />
+                            ฟัง
+                          </>
+                        )}
+                      </Button>
                       <Button
                         type="button"
                         variant={track.loop ? "default" : "ghost"}
@@ -1525,21 +1706,23 @@ export function BgmSfxPanel({
                           <Volume2 className="h-3.5 w-3.5" />
                         )}
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-8 w-8 text-slate-400 hover:text-red-400"
-                        onClick={() => setPendingDeleteTrackId(track.id)}
-                        aria-label="ลบแทร็กเสียง"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      <div className="pl-2 ml-1 border-l border-slate-800">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-slate-400 hover:text-red-400"
+                          onClick={() => setPendingDeleteTrackId(track.id)}
+                          aria-label="ลบแทร็กเสียง"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <label className="space-y-1">
+                  <div className="space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] text-slate-400">เริ่มที่ (วิ)</span>
                       <NumericInput
                         ariaLabel="เวลาเริ่มต้นแทร็กเสียง (วินาที)"
@@ -1551,29 +1734,47 @@ export function BgmSfxPanel({
                             startTimeSec: val,
                           })
                         }
-                        className="w-full h-8 rounded border border-slate-700 bg-slate-900 px-2 font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                        className="w-24 h-8 rounded border border-slate-700 bg-slate-900 px-2 text-right font-mono text-xs text-slate-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                       />
-                    </label>
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400">
-                        ความดัง ({formatThaiVolumeLabel(track.volume)})
-                      </span>
-                      <SmoothRangeInput
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>ความดัง</span>
+                        <span className="font-mono text-slate-200">
+                          {formatThaiVolumeLabel(track.volume)}
+                        </span>
+                      </div>
+                      <TouchRangeSlider
                         ariaLabel="ระดับความดังแทร็กเสียง"
                         min={0}
                         max={2}
                         step={0.05}
+                        showSteppers
                         value={track.volume}
                         onCommit={(val) =>
                           onUpdateBgmTrack(track.id, { volume: val })
                         }
-                        className="w-full mt-1.5 accent-emerald-500"
+                        className="w-full accent-emerald-500"
                       />
-                    </label>
+                    </div>
                   </div>
 
-                  {/* 1-Tap Fit Audio to Video + 2s Fade Out */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/70">
+                  {/* 1-Tap Fit Audio to Video + 2s Fade Out + Restore Full Source Length + Overflow Badge */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/70">
+                    {(() => {
+                      const overflowSec = computeAudioOverflowSec({
+                        trackStartTimeSec: track.startTimeSec,
+                        trackTrimStartSec: track.trimStartSec,
+                        trackTrimEndSec: track.trimEndSec,
+                        totalVideoDurationSec,
+                        loop: track.loop,
+                      });
+                      return overflowSec > 0.2 ? (
+                        <span className="rounded-md border border-amber-500/45 bg-amber-950/45 px-2 py-1 text-[10px] font-mono font-semibold text-amber-300">
+                          เกินคลิป +{overflowSec.toFixed(1)} วิ
+                        </span>
+                      ) : null;
+                    })()}
                     <Button
                       type="button"
                       variant="secondary"
@@ -1595,12 +1796,45 @@ export function BgmSfxPanel({
                           trimEndSec: fitted.trimEndSec,
                           fadeOutSec: fitted.fadeOutSec,
                         });
+                        if (hasSpeedAdjustedShots) {
+                          onShowToast?.(
+                            `ตัดเสียงเป็น ${fitted.effectiveDurationSec.toFixed(1)} วิ ตามความยาวคลิปปัจจุบัน (มีคลิปเร่งความเร็วอยู่ — กดคืนความยาวเดิมได้)`
+                          );
+                        } else {
+                          onShowToast?.(
+                            `ตัดเสียงพอดีคลิป (${fitted.effectiveDurationSec.toFixed(1)} วิ) พร้อมเฟดจบ ${fitted.fadeOutSec.toFixed(1)} วิ แล้ว`
+                          );
+                        }
                       }}
                       className="h-8 px-2.5 text-[11px] bg-emerald-950/50 hover:bg-emerald-900/50 border border-emerald-500/35 text-emerald-200 disabled:opacity-45"
                     >
                       <Scissors className="h-3 w-3 text-emerald-400" />
                       ตัดเสียงพอดีคลิป + เฟดจบ 2 วิ
                     </Button>
+                    {asset && asset.durationSec > track.trimEndSec + 0.5 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const restored = computeRestoreAudioDuration({
+                            trackTrimStartSec: track.trimStartSec,
+                            sourceDurationSec: asset.durationSec,
+                          });
+                          onUpdateBgmTrack(track.id, {
+                            trimEndSec: restored.trimEndSec,
+                            fadeOutSec: restored.fadeOutSec,
+                          });
+                          onShowToast?.(
+                            `คืนความยาวเสียงเดิม (${asset.durationSec.toFixed(1)} วิ) แล้ว`
+                          );
+                        }}
+                        className="h-8 px-2.5 text-[11px] border-cyan-500/40 bg-cyan-950/30 hover:bg-cyan-900/40 text-cyan-200"
+                      >
+                        <RotateCcw className="h-3 w-3 text-cyan-400" />
+                        คืนความยาวเดิม ({asset.durationSec.toFixed(1)} วิ)
+                      </Button>
+                    )}
                     {totalVideoDurationSec <= 0 && (
                       <span className="text-[10px] text-slate-500">
                         เพิ่มคลิปวิดีโอก่อนใช้งาน

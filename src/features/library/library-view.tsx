@@ -2,8 +2,10 @@
 
 import * as React from "react";
 import { useLiveQuery } from "dexie-react-hooks";
+import { useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
+  AudioLines,
   Check,
   Download,
   Edit3,
@@ -14,6 +16,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AudioView } from "@/features/audio/audio-view";
+import { cn } from "@/lib/utils";
 import {
   createProject,
   db,
@@ -45,6 +49,11 @@ const STATUS_TEXT_TH: Record<GenerationStatus, string> = {
 };
 
 export function LibraryView() {
+  const searchParams = useSearchParams();
+  const initialTab = searchParams.get("tab") === "audio" ? "audio" : "media";
+  const [libraryTab, setLibraryTab] = React.useState<"media" | "audio">(
+    initialTab
+  );
   const projects = useLiveQuery(
     () => db.projects.orderBy("updatedAt").reverse().toArray(),
     []
@@ -178,6 +187,40 @@ export function LibraryView() {
         </form>
       </div>
 
+      {/* Consolidated Library Section Tabs (โปรเจกต์และวิดีโอ | เสียง) */}
+      <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#0F141E] p-1 gap-1">
+        <button
+          type="button"
+          onClick={() => setLibraryTab("media")}
+          className={cn(
+            "h-9 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+            libraryTab === "media"
+              ? "bg-sky-300/15 border border-sky-300/35 text-sky-200"
+              : "text-slate-400 hover:text-slate-200 border border-transparent"
+          )}
+        >
+          <Film className="h-3.5 w-3.5" />
+          โปรเจกต์และวิดีโอ
+        </button>
+        <button
+          type="button"
+          onClick={() => setLibraryTab("audio")}
+          className={cn(
+            "h-9 px-3.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+            libraryTab === "audio"
+              ? "bg-sky-300/15 border border-sky-300/35 text-sky-200"
+              : "text-slate-400 hover:text-slate-200 border border-transparent"
+          )}
+        >
+          <AudioLines className="h-3.5 w-3.5" />
+          เสียง
+        </button>
+      </div>
+
+      {libraryTab === "audio" ? (
+        <AudioView />
+      ) : (
+      <>
       {/* Search & Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -483,6 +526,8 @@ export function LibraryView() {
         }}
         onCancel={() => setConfirmDeleteProjectId(null)}
       />
+      </>
+      )}
     </div>
   );
 }

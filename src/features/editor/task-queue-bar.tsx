@@ -48,11 +48,11 @@ export function TaskQueueBar({ className }: { className?: string }) {
         role="status"
         aria-live="polite"
         className={cn(
-          "w-full border-b border-emerald-500/35 bg-emerald-950/35 px-3 py-1.5 flex items-center justify-center gap-2 text-xs text-emerald-200 shrink-0",
+          "w-full border-b border-sky-300/25 bg-[#0D111A]/85 backdrop-blur-xl px-3 py-1.5 flex items-center justify-center gap-2 text-xs text-sky-200 shrink-0",
           className
         )}
       >
-        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+        <CheckCircle2 className="h-3.5 w-3.5 text-sky-300 shrink-0" />
         <span className="truncate">
           เสร็จสิ้น: {lastCompletedNotice.labelThai}
         </span>
@@ -73,10 +73,10 @@ export function TaskQueueBar({ className }: { className?: string }) {
       role="status"
       aria-live="polite"
       className={cn(
-        "w-full border-b shrink-0 relative z-30 transition-colors",
+        "w-full border-b shrink-0 relative z-30 transition-colors backdrop-blur-xl",
         isWarning
-          ? "border-amber-500/45 bg-amber-950/40"
-          : "border-cyan-500/35 bg-[#0D1628]",
+          ? "border-amber-400/40 bg-amber-950/35"
+          : "border-white/[0.08] bg-[#0D111A]/85",
         className
       )}
     >

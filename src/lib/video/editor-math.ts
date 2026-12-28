@@ -240,3 +240,105 @@ export function computePostDeleteState(
     newTotalDurationSec: totalDurationSec,
   };
 }
+
+/**
+ * Formats a clear Thai Trim/Speed summary showing original vs effective duration.
+ * Example: 44.2s at 1.5x -> "ต้นฉบับ 44.2 วิ → แสดงจริง 29.5 วิ ที่ 1.5x"
+ */
+export function formatTrimSpeedSummaryThai(
+  sourceDurationSec: number,
+  effectiveDurationSec: number,
+  speed: number
+): string {
+  const src = Math.max(0, Number.isFinite(sourceDurationSec) ? sourceDurationSec : 0);
+  const eff = Math.max(0, Number.isFinite(effectiveDurationSec) ? effectiveDurationSec : 0);
+  const spd = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  if (Math.abs(spd - 1) < 0.01) {
+    return `ต้นฉบับ ${src.toFixed(1)} วิ`;
+  }
+  return `ต้นฉบับ ${src.toFixed(1)} วิ → แสดงจริง ${eff.toFixed(1)} วิ ที่ ${spd}x`;
+}
+
+/**
+ * Computes restored audio trimEndSec back to the full original source duration
+ * and clears fadeOutSec cleanly.
+ */
+export function computeRestoreAudioDuration(params: {
+  trackTrimStartSec: number;
+  sourceDurationSec: number;
+}): { trimEndSec: number; fadeOutSec: number } {
+  const trimStart = Math.max(0, params.trackTrimStartSec || 0);
+  const srcDur = Math.max(trimStart + 0.3, params.sourceDurationSec || 0);
+  return {
+    trimEndSec: Math.round(srcDur * 10) / 10,
+    fadeOutSec: 0,
+  };
+}
+
+/**
+ * Pure range-slider draft lock resolver:
+ * While `isDragging` is true, external prop refreshes NEVER overwrite `draftValue`.
+ */
+export function resolveRangeDisplayValue(
+  externalValue: number,
+  draftValue: number,
+  isDragging: boolean
+): number {
+  return isDragging ? draftValue : externalValue;
+}
+
+/**
+ * Computes how many seconds a non-looped audio track extends beyond the video timeline.
+ * Returns 0 when the track ends within totalVideoDurationSec or when there is no video.
+ */
+export function computeAudioOverflowSec(params: {
+  trackStartTimeSec: number;
+  trackTrimStartSec: number;
+  trackTrimEndSec: number;
+  totalVideoDurationSec: number;
+  loop?: boolean;
+}): number {
+  if (params.loop) return 0;
+  const videoTotal = Number.isFinite(params.totalVideoDurationSec)
+    ? Math.max(0, params.totalVideoDurationSec)
+    : 0;
+  if (videoTotal <= 0) return 0;
+
+  const start = Math.max(0, Number.isFinite(params.trackStartTimeSec) ? params.trackStartTimeSec : 0);
+  const dur = Math.max(
+    0,
+    (Number.isFinite(params.trackTrimEndSec) ? params.trackTrimEndSec : 0) -
+      Math.max(0, Number.isFinite(params.trackTrimStartSec) ? params.trackTrimStartSec : 0)
+  );
+  const trackEnd = start + dur;
+  const overflow = trackEnd - videoTotal;
+  return overflow > 0.05 ? Math.round(overflow * 10) / 10 : 0;
+}
+
+/**
+ * Guard for global editor keyboard shortcuts:
+ * Returns true when focus is inside an input, textarea, select, or contentEditable element.
+ */
+export function shouldIgnoreEditorShortcut(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  if (el.isContentEditable) {
+    return true;
+  }
+  if (el.getAttribute?.("contenteditable") === "true") {
+    return true;
+  }
+  if (typeof el.closest === "function" && el.closest("[contenteditable='true']")) {
+    return true;
+  }
+  return false;
+}

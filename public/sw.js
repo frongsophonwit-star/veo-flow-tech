@@ -1,5 +1,5 @@
-// Minimal, safe pass-through Service Worker for PWA installability.
-// NEVER intercepts localhost, non-GET, /api/*, /_next/*, or /ffmpeg/*.
+// Minimal, safe pass-through Service Worker for PWA installability (v4.4b).
+// NEVER intercepts or caches localhost, non-GET, /api/*, /_next/*, /ffmpeg/*, blob:, or data:.
 
 self.addEventListener("install", () => {
   self.skipWaiting();

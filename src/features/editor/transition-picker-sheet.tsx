@@ -79,7 +79,7 @@ export function TransitionPickerSheet({
             onApplyAllSeams(activeType, activeDur);
             onClose();
           }}
-          className="min-h-[44px] px-3.5 rounded-xl border border-cyan-500/40 bg-cyan-950/35 hover:bg-cyan-900/40 text-xs font-semibold text-cyan-200 whitespace-nowrap cursor-pointer"
+          className="min-h-[44px] px-3.5 rounded-xl border border-cyan-500/40 bg-cyan-950/35 hover:bg-cyan-900/40 text-xs font-semibold text-cyan-200 whitespace-nowrap touch-manipulation cursor-pointer"
         >
           ใช้กับทุกจุดเชื่อม
         </button>
@@ -96,7 +96,7 @@ export function TransitionPickerSheet({
         <button
           type="button"
           onClick={() => onPreviewSeam(seamIndex)}
-          className="min-h-[36px] px-3 rounded-lg bg-blue-600/25 border border-blue-500/40 hover:bg-blue-600/35 text-xs font-semibold text-blue-200 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          className="min-h-[36px] px-3 rounded-lg bg-blue-600/25 border border-blue-500/40 hover:bg-blue-600/35 text-xs font-semibold text-blue-200 inline-flex items-center gap-1.5 shrink-0 touch-manipulation cursor-pointer"
         >
           <Play className="h-3.5 w-3.5 fill-current" />
           ลองเล่นจุดเชื่อม
@@ -117,7 +117,7 @@ export function TransitionPickerSheet({
                 type="button"
                 onClick={() => handleSelectType(opt.id)}
                 className={cn(
-                  "min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium text-left flex items-center justify-between gap-2 transition-all cursor-pointer",
+                  "min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium text-left flex items-center justify-between gap-2 transition-all touch-manipulation cursor-pointer",
                   selected
                     ? "border-cyan-400 bg-cyan-600/20 text-white ring-1 ring-cyan-400/40"
                     : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
@@ -154,7 +154,7 @@ export function TransitionPickerSheet({
                   type="button"
                   onClick={() => handleSelectDuration(dur)}
                   className={cn(
-                    "min-h-[42px] rounded-xl border text-xs font-mono font-semibold transition-colors cursor-pointer",
+                    "min-h-[42px] rounded-xl border text-xs font-mono font-semibold transition-colors touch-manipulation cursor-pointer",
                     selected
                       ? "border-cyan-400 bg-cyan-600/25 text-white"
                       : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"

@@ -38,9 +38,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const visibleSidebarItems = React.useMemo(
     () =>
-      NAV_ITEMS.filter(
-        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
-      ),
+      NAV_ITEMS.filter((item) => {
+        // Consolidate Audio into /library and Motion into /studio (routes remain accessible directly)
+        if (item.href === "/audio" || item.href === "/motion") return false;
+        if (!isOwner && (item.href === "/models" || item.href === "/settings")) {
+          return false;
+        }
+        return true;
+      }),
     [isOwner]
   );
 
@@ -54,36 +59,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (isEditorRoute) {
     return (
-      <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#0f1115] text-slate-100">
+      <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#080B11] text-slate-100">
         {children}
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#080B11] text-slate-100 flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
       <aside
         aria-label={t.nav.primaryNavigation}
         className={cn(
-          "hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen border-r border-slate-800/80 bg-[#0A101E]/95 backdrop-blur-md transition-[width] duration-200 shrink-0",
+          "hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen border-r border-white/[0.08] bg-[#0B0F18]/95 backdrop-blur-xl transition-[width] duration-200 shrink-0",
           collapsed ? "w-[76px]" : "w-64"
         )}
       >
-        <div className="flex items-center justify-between gap-2 px-4 h-16 border-b border-slate-800/80">
+        <div className="flex items-center justify-between gap-2 px-4 h-16 border-b border-white/[0.08]">
           <Link
             href="/"
-            className="flex items-center gap-2.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-md"
+            className="flex items-center gap-2.5 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300/60 rounded-md"
           >
-            <div className="h-9 w-9 rounded-lg bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center shadow-md shadow-blue-950/60 shrink-0">
-              <Clapperboard className="h-5 w-5 text-white" />
+            <div className="h-9 w-9 rounded-lg bg-sky-300/15 border border-sky-300/30 flex items-center justify-center shrink-0">
+              <Clapperboard className="h-5 w-5 text-sky-300" />
             </div>
             {!collapsed && (
               <div className="min-w-0">
                 <div className="text-sm font-bold tracking-wider text-white truncate">
                   {t.brand.name}
                 </div>
-                <div className="text-[11px] text-blue-400/90 font-medium truncate">
+                <div className="text-[11px] text-sky-300/80 font-medium truncate">
                   {t.brand.owner} · {t.brand.edition}
                 </div>
               </div>
@@ -105,15 +110,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 className={cn(
                   "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-all",
                   active
-                    ? "bg-blue-600/20 text-blue-300 border border-blue-500/30 shadow-sm shadow-blue-950/30"
-                    : "text-slate-400 border border-transparent hover:bg-slate-800/60 hover:text-slate-100",
+                    ? "bg-sky-300/12 text-sky-200 border border-sky-300/30"
+                    : "text-slate-400 border border-transparent hover:bg-white/[0.04] hover:text-slate-100",
                   collapsed && "justify-center px-0"
                 )}
               >
                 <Icon
                   className={cn(
                     "h-4.5 w-4.5 shrink-0",
-                    active ? "text-blue-400" : "text-slate-400"
+                    active ? "text-sky-300" : "text-slate-400"
                   )}
                 />
                 {!collapsed && <span className="truncate">{label}</span>}
@@ -155,23 +160,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content Column */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Context Header */}
-        <header className="sticky top-0 z-30 h-14 lg:h-16 border-b border-slate-800/80 bg-[#070B14]/90 backdrop-blur-md px-3.5 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
+        <header className="sticky top-0 z-30 h-14 lg:h-16 border-b border-white/[0.08] bg-[#0D111A]/80 backdrop-blur-xl px-3.5 sm:px-4 lg:px-8 flex items-center justify-between gap-2">
           {/* Mobile Brand (never truncates) */}
           <Link
             href="/"
             className="flex items-center gap-2 lg:hidden shrink-0"
           >
-            <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center shadow-sm shadow-blue-950/60 shrink-0">
-              <Clapperboard className="h-4 w-4 text-white" />
+            <div className="h-8 w-8 rounded-lg bg-sky-300/15 border border-sky-300/30 flex items-center justify-center shrink-0">
+              <Clapperboard className="h-4 w-4 text-sky-300" />
             </div>
             <span className="text-sm font-bold tracking-wider text-white shrink-0 whitespace-nowrap">
               VEO FLOW
             </span>
           </Link>
 
-          {/* Desktop Status */}
+          {/* Desktop Subtle Status Dot */}
           <div className="hidden lg:flex items-center gap-2 text-xs text-slate-400">
-            <Badge variant="success">{t.status.offlineCapable}</Badge>
+            <span className="h-2 w-2 rounded-full bg-emerald-400/90" />
+            <span>{t.status.offlineCapable}</span>
           </div>
 
           {/* Mobile Right Controls: Owner Settings Icon + Account/Owner */}
@@ -212,10 +218,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (4 Crisp Tabs) */}
+      {/* Mobile Bottom Navigation (4 Crisp Tabs — Midnight Ice Glass) */}
       <nav
         aria-label={t.nav.mobileNavigation}
-        className="fixed bottom-0 inset-x-0 z-40 lg:hidden border-t border-slate-800/90 bg-[#0A101E]/95 backdrop-blur-md px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))]"
+        className="fixed bottom-0 inset-x-0 z-40 lg:hidden border-t border-white/[0.08] bg-[#0D111A]/88 backdrop-blur-xl px-2 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))]"
       >
         <div className="grid grid-cols-4 gap-1 max-w-md mx-auto">
           {MOBILE_BOTTOM_TABS.map((tab) => {
@@ -228,15 +234,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex flex-col items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap",
-                  tab.primary
-                    ? "text-cyan-300"
-                    : active
-                      ? "text-blue-400"
+                  active
+                    ? "text-sky-300"
+                    : tab.primary
+                      ? "text-sky-200/90"
                       : "text-slate-400 hover:text-slate-200"
                 )}
               >
                 {tab.primary ? (
-                  <span className="inline-flex items-center justify-center h-6 w-11 rounded-full bg-gradient-to-r from-blue-600 to-cyan-500 text-white shadow-sm shadow-blue-950/60">
+                  <span className="inline-flex items-center justify-center h-6 w-11 rounded-full bg-sky-300/20 border border-sky-300/40 text-sky-200">
                     <Icon className="h-3.5 w-3.5" />
                   </span>
                 ) : (

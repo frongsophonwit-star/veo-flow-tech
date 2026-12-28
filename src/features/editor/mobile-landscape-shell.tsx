@@ -222,39 +222,13 @@ export function MobileLandscapeShell({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {onToggleMasterMute && (
-            <button
-              type="button"
-              onClick={onToggleMasterMute}
-              aria-label={isMasterMuted ? "เปิดเสียงหลัก" : "ปิดเสียงหลัก"}
-              className={cn(
-                "h-7 px-2 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors",
-                isMasterMuted
-                  ? "border-rose-500/70 bg-rose-600/30 text-rose-100"
-                  : "border-slate-700 bg-slate-900 text-slate-200"
-              )}
-            >
-              {isMasterMuted ? (
-                <>
-                  <VolumeX className="h-3.5 w-3.5 text-rose-400" />
-                  <span>ปิดเสียง</span>
-                </>
-              ) : (
-                <>
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>เปิดเสียง</span>
-                </>
-              )}
-            </button>
-          )}
-
           {onUndo && (
             <button
               type="button"
               disabled={!canUndo}
               onClick={onUndo}
               aria-label="ย้อนกลับ"
-              className="h-7 w-7 rounded-md border border-slate-800 bg-slate-900 text-slate-200 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
+              className="h-7 w-7 rounded-md border border-white/[0.08] bg-white/[0.04] text-slate-200 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -265,7 +239,7 @@ export function MobileLandscapeShell({
               disabled={!canRedo}
               onClick={onRedo}
               aria-label="ทำซ้ำ"
-              className="h-7 w-7 rounded-md border border-slate-800 bg-slate-900 text-slate-200 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
+              className="h-7 w-7 rounded-md border border-white/[0.08] bg-white/[0.04] text-slate-200 disabled:opacity-35 inline-flex items-center justify-center cursor-pointer"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -273,9 +247,10 @@ export function MobileLandscapeShell({
 
           <button
             type="button"
+            data-tour="export-btn"
             disabled={sortedShots.length === 0}
             onClick={onOpenExport}
-            className="h-7 px-2.5 rounded-md bg-gradient-to-r from-blue-600 to-cyan-500 disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            className="h-7 px-2.5 rounded-md bg-sky-300/20 border border-sky-300/45 hover:bg-sky-300/30 disabled:opacity-45 text-sky-100 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
           >
             <Download className="h-3 w-3" />
             ส่งออก MP4
@@ -395,14 +370,15 @@ export function MobileLandscapeShell({
               <button
                 key={tab.id}
                 type="button"
+                data-tour={tab.id === "bgm" ? "audio-entry" : undefined}
                 onClick={() =>
                   setActiveTab((prev) => (prev === tab.id ? null : tab.id))
                 }
                 className={cn(
                   "min-h-[38px] w-full rounded-lg border px-1 py-1 flex flex-col items-center justify-center gap-0.5 text-[9px] font-medium transition-colors cursor-pointer shrink-0",
                   active
-                    ? "border-cyan-400/60 bg-cyan-600/25 text-cyan-100"
-                    : "border-slate-800/90 bg-slate-900/75 text-slate-300 hover:text-white hover:bg-slate-800/80"
+                    ? "border-sky-300/50 bg-sky-300/15 text-sky-100"
+                    : "border-white/[0.07] bg-white/[0.03] text-slate-300 hover:text-white hover:bg-white/[0.07]"
                 )}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -416,7 +392,10 @@ export function MobileLandscapeShell({
       </div>
 
       {/* 3. Locked Bottom Timeline Area (shrink-0 h-[132px]): Toolbar ALWAYS visible + Scrollable Tracks */}
-      <div className="shrink-0 h-[132px] flex flex-col border-t border-slate-800/90 bg-[#080B13] overflow-hidden">
+      <div
+        data-tour="timeline-v1"
+        className="shrink-0 h-[132px] flex flex-col border-t border-white/[0.08] bg-[#080B11] overflow-hidden"
+      >
         <MobileTimeline
           project={project}
           sortedShots={sortedShots}
@@ -540,9 +519,11 @@ export function MobileLandscapeShell({
                   selectedShot={selectedShot}
                   shotIndex={selectedShotIndex}
                   shotTimelineStartSec={selectedShotStartSec}
+                  currentTimeSec={currentTimeSec}
                   onSeekPreview={onTimeChange}
                   onUpdateShot={onUpdateShot}
                   onSplitShot={() => onSplitAtPlayhead()}
+                  onShowToast={onShowToast}
                 />
               )}
 
@@ -552,11 +533,15 @@ export function MobileLandscapeShell({
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
                   totalVideoDurationSec={totalVideoDurationSec}
+                  hasSpeedAdjustedShots={sortedShots.some(
+                    (s) => Math.abs((s.speed ?? 1) - 1) >= 0.01
+                  )}
                   panelMode={activeTab}
                   onAddBgmTrack={onAddBgmTrack}
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
                   onSwitchTrackCategory={onSwitchTrackCategory}
+                  onShowToast={onShowToast}
                 />
               )}
 
@@ -575,11 +560,15 @@ export function MobileLandscapeShell({
                   bgmTracks={project.bgmTracks}
                   currentTimeSec={currentTimeSec}
                   totalVideoDurationSec={totalVideoDurationSec}
+                  hasSpeedAdjustedShots={sortedShots.some(
+                    (s) => Math.abs((s.speed ?? 1) - 1) >= 0.01
+                  )}
                   panelMode="mixer"
                   onAddBgmTrack={onAddBgmTrack}
                   onUpdateBgmTrack={onUpdateBgmTrack}
                   onDeleteBgmTrack={onDeleteBgmTrack}
                   onSwitchTrackCategory={onSwitchTrackCategory}
+                  onShowToast={onShowToast}
                 />
               )}
 

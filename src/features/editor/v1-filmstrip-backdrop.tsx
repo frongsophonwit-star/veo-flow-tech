@@ -10,11 +10,13 @@ import type { EditorShot } from "@/types/studio";
 interface V1FilmstripBackdropProps {
   shot: EditorShot;
   videoBlob?: Blob;
+  disableAutoDecode?: boolean;
 }
 
 export function V1FilmstripBackdrop({
   shot,
   videoBlob,
+  disableAutoDecode = false,
 }: V1FilmstripBackdropProps) {
   const [frames, setFrames] = React.useState<string[]>(
     () => getCachedFilmstrip(shot.id) ?? []
@@ -22,7 +24,7 @@ export function V1FilmstripBackdrop({
 
   React.useEffect(() => {
     let active = true;
-    if (shot.mediaType === "image") return;
+    if (shot.mediaType === "image" || disableAutoDecode) return;
 
     const cached = getCachedFilmstrip(shot.id);
     if (cached && cached.length > 0) {
@@ -33,21 +35,34 @@ export function V1FilmstripBackdrop({
     const blob = shot.videoBlob ?? videoBlob;
     if (!blob) return;
 
-    void generateClipFilmstrip(blob, shot.durationSec, {
-      shotId: shot.id,
-      maxFrames: 12,
-      maxWidth: 128,
-      quality: 0.5,
-    }).then((generated) => {
-      if (active && generated.length > 0) {
-        setFrames(generated);
-      }
-    });
+    // Defer filmstrip decoding until after initial hydration & layout settle
+    // so mobile Chrome PWA resume never deadlocks competing hardware decoders.
+    const deferTimer = window.setTimeout(() => {
+      if (!active || document.visibilityState === "hidden") return;
+      void generateClipFilmstrip(blob, shot.durationSec, {
+        shotId: shot.id,
+        maxFrames: 12,
+        maxWidth: 128,
+        quality: 0.5,
+      }).then((generated) => {
+        if (active && generated.length > 0) {
+          setFrames(generated);
+        }
+      });
+    }, 650);
 
     return () => {
       active = false;
+      window.clearTimeout(deferTimer);
     };
-  }, [shot.id, shot.mediaType, shot.videoBlob, shot.durationSec, videoBlob]);
+  }, [
+    shot.id,
+    shot.mediaType,
+    shot.videoBlob,
+    shot.durationSec,
+    videoBlob,
+    disableAutoDecode,
+  ]);
 
   if (shot.mediaType === "image" && shot.thumbnailDataUrl) {
     return (

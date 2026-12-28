@@ -57,9 +57,20 @@ import {
   reorderShots,
 } from "@/lib/video/media-helpers";
 import {
+  computeAudioOverflowSec,
   computePostDeleteState,
   computeSplitPoints,
+  shouldIgnoreEditorShortcut,
 } from "@/lib/video/editor-math";
+import {
+  markMicroHintSeen,
+  readOnboardingState,
+  resolveActiveMicroHint,
+  shouldAutoLaunchSpotlightTour,
+  type OnboardingHintId,
+} from "@/lib/onboarding/onboarding-storage";
+import { SpotlightTour } from "./spotlight-tour";
+import { MicroHintPill } from "./micro-hint-pill";
 import {
   isImageFile,
   optimizeImageForEditor,
@@ -71,6 +82,8 @@ import {
   type StorageUsageSummary,
 } from "@/lib/storage/storage-guard";
 import { computeVoiceOffsetForShot } from "@/lib/audio/audio-sync";
+import { resolveSmartAudioStartTime } from "@/lib/audio/audio-utils";
+import { clearFilmstripCache } from "@/lib/video/filmstrip";
 import {
   DEFAULT_AUDIO_MIXER_STATE,
   type AudioTrackKey,
@@ -131,9 +144,13 @@ export function EditorView() {
   const isOwner = user?.role === "owner";
   const visibleDesktopNavItems = React.useMemo(
     () =>
-      NAV_ITEMS.filter(
-        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
-      ),
+      NAV_ITEMS.filter((item) => {
+        if (item.href === "/audio" || item.href === "/motion") return false;
+        if (!isOwner && (item.href === "/models" || item.href === "/settings")) {
+          return false;
+        }
+        return true;
+      }),
     [isOwner]
   );
   const incomingAudioAssetId = searchParams.get("audioAssetId");
@@ -202,6 +219,24 @@ export function EditorView() {
   const [confirmCleanupOrphans, setConfirmCleanupOrphans] =
     React.useState(false);
   const [pwaHintDismissed, setPwaHintDismissed] = React.useState(false);
+  const [tourOpen, setTourOpen] = React.useState(false);
+  const [hintsSeen, setHintsSeen] = React.useState<Record<string, boolean>>({});
+
+  React.useEffect(() => {
+    const st = readOnboardingState();
+    setHintsSeen(st.hintsSeen);
+    if (shouldAutoLaunchSpotlightTour()) {
+      const timer = window.setTimeout(() => {
+        setTourOpen(true);
+      }, 650);
+      return () => window.clearTimeout(timer);
+    }
+  }, []);
+
+  const handleDismissMicroHint = React.useCallback((hintId: OnboardingHintId) => {
+    const next = markMicroHintSeen(hintId);
+    setHintsSeen(next.hintsSeen);
+  }, []);
 
   const resolvedProjectId = activeProjectId ?? editorProjects?.[0]?.id ?? null;
 
@@ -506,19 +541,58 @@ export function EditorView() {
     setIsResettingCache(true);
     setHydrationError(null);
     try {
-      await db.editorProjects.clear();
-      const fresh = await createEditorProject({
-        name: "โปรเจกต์ตัดต่อใหม่",
-        aspectRatio: "16:9",
-      });
-      setActiveProjectId(fresh.id);
-      setHydrationTimedOut(false);
-      setErrorMessage(null);
-    } catch (err) {
+      // Cancel all in-flight tasks/decodes and close stale Dexie handle WITHOUT wiping user projects
+      editorTaskQueue.cancelAll();
+      clearFilmstripCache();
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem("veo-flow-safe-mode-no-preview");
+        } catch {
+          // ignore
+        }
+        window.location.reload();
+      }
+    } catch {
       setHydrationError(
-        isQuotaExceededError(err)
-          ? "พื้นที่เก็บข้อมูลในเครื่องเต็ม กรุณาลบไฟล์ในเบราว์เซอร์แล้วลองใหม่"
-          : "ไม่สามารถรีเซ็ตแคชได้ กรุณารีเฟรชหน้าเว็บอีกครั้ง"
+        "ไม่สามารถรีเซ็ตการเชื่อมต่อได้ กรุณาลองเปิดแบบไม่โหลดพรีวิวอัตโนมัติ"
+      );
+      setIsResettingCache(false);
+    }
+  };
+
+  const handleOpenSafeModeNoAutoPreview = async () => {
+    setIsResettingCache(true);
+    setHydrationError(null);
+    try {
+      editorTaskQueue.cancelAll();
+      clearFilmstripCache();
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem("veo-flow-safe-mode-no-preview", "1");
+        } catch {
+          // ignore
+        }
+      }
+      await db.open();
+      const proj = await ensureInitialEditorProject();
+      if (proj) {
+        setActiveProjectId(proj.id);
+        setHydrationTimedOut(false);
+        showEditorToast("เปิดโหมดปลอดภัย (ไม่โหลดพรีวิวอัตโนมัติ) แล้ว");
+      }
+    } catch {
+      setHydrationError(
+        "ไม่สามารถเปิดฐานข้อมูลในเครื่องได้ กรุณารีเฟรชหน้าเว็บอีกครั้ง"
       );
     } finally {
       setIsResettingCache(false);
@@ -1155,6 +1229,10 @@ export function EditorView() {
     (shotId: string, patch: Partial<EditorShot>) => {
       if (!activeProject) return;
       const prevShot = sortedShots.find((s) => s.id === shotId);
+      if (!prevShot) {
+        showEditorToast("ไม่พบช็อตนี้แล้ว (อาจถูกลบหรือแบ่งครึ่งไปแล้ว)");
+        return;
+      }
       const next = sortedShots.map((s) =>
         s.id === shotId ? { ...s, ...patch } : s
       );
@@ -1385,12 +1463,17 @@ export function EditorView() {
       const trackType =
         options?.trackType ?? (asset.category === "sfx" ? "sfx" : "bgm");
       const loop = Boolean(options?.loop);
-      const startTimeSec = Math.max(0, options?.startTimeSec ?? 0);
+      const requestedStart = Math.max(0, options?.startTimeSec ?? 0);
+      const totalVidDur = computeTimelineLayout(sortedShots).totalDurationSec;
+      const placement = loop
+        ? { startTimeSec: 0, clampedToStart: false, noticeThai: undefined }
+        : resolveSmartAudioStartTime(requestedStart, totalVidDur);
+
       const track: EditorTrackAudio = {
         id: createSafeId(),
         audioAssetId: asset.id,
         trackType,
-        startTimeSec,
+        startTimeSec: placement.startTimeSec,
         trimStartSec: 0,
         trimEndSec: asset.durationSec > 0 ? asset.durationSec : 10,
         volume: trackType === "bgm" ? 0.35 : 0.75,
@@ -1400,15 +1483,15 @@ export function EditorView() {
       void patchProject({ bgmTracks: [...activeProject.bgmTracks, track] });
       setSelectedTrackId(track.id);
       triggerTimelineFocus({
-        targetTimeSec: startTimeSec,
+        targetTimeSec: placement.startTimeSec,
         targetLane: trackType === "sfx" ? "a3" : "a2",
         highlightItemId: track.id,
-        toastMessageTh: loop
-          ? "วางเสียงวนเต็มคลิปแล้ว"
-          : "วางเสียงที่หัวอ่านแล้ว",
+        toastMessageTh:
+          placement.noticeThai ??
+          (loop ? "วางเสียงวนเต็มคลิปแล้ว" : "วางเสียงที่หัวอ่านแล้ว"),
       });
     },
-    [activeProject, patchProject, triggerTimelineFocus]
+    [activeProject, sortedShots, patchProject, triggerTimelineFocus]
   );
 
   const handleUpdateBgmTrack = React.useCallback(
@@ -1559,17 +1642,52 @@ export function EditorView() {
     [sortedShots]
   );
 
+  const maxAudioOverflowSec = React.useMemo(() => {
+    if (!activeProject || totalTimelineDurationSec <= 0) return 0;
+    let maxOv = 0;
+    for (const tr of activeProject.bgmTracks) {
+      const ov = computeAudioOverflowSec({
+        trackStartTimeSec: tr.startTimeSec,
+        trackTrimStartSec: tr.trimStartSec,
+        trackTrimEndSec: tr.trimEndSec,
+        totalVideoDurationSec: totalTimelineDurationSec,
+        loop: tr.loop,
+      });
+      if (ov > maxOv) maxOv = ov;
+    }
+    return maxOv;
+  }, [activeProject, totalTimelineDurationSec]);
+
+  const activeMicroHint = React.useMemo(
+    () =>
+      resolveActiveMicroHint({
+        shotCount: sortedShots.length,
+        maxAudioOverflowSec,
+        hintsSeen,
+        suppressed:
+          tourOpen ||
+          exportDialogOpen ||
+          libraryModalOpen ||
+          activeSeamIndex !== null ||
+          desktopMenuOpen,
+      }),
+    [
+      sortedShots.length,
+      maxAudioOverflowSec,
+      hintsSeen,
+      tourOpen,
+      exportDialogOpen,
+      libraryModalOpen,
+      activeSeamIndex,
+      desktopMenuOpen,
+    ]
+  );
+
   // Full Desktop Keyboard Shortcuts with strict Input/Textarea/Select/ContentEditable Guard
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = (document.activeElement ?? e.target) as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
+      const target = document.activeElement ?? e.target;
+      if (shouldIgnoreEditorShortcut(target)) {
         return;
       }
       if (exportDialogOpen || libraryModalOpen) return;
@@ -1810,24 +1928,25 @@ export function EditorView() {
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
             <Button
               type="button"
-              variant="destructive"
+              variant="default"
               size="sm"
               disabled={isResettingCache}
               onClick={() => void handleResetStuckProjectCache()}
               className="min-h-[44px] px-4"
             >
               {isResettingCache
-                ? "กำลังรีเซ็ตแคช..."
-                : "รีเซ็ตแคชโปรเจกต์ที่ค้าง"}
+                ? "กำลังรีเซ็ตการเชื่อมต่อ..."
+                : "รีเซ็ตและโหลดหน้านี้ใหม่"}
             </Button>
             <Button
               type="button"
-              variant="outline"
+              variant="secondary"
               size="sm"
-              onClick={() => window.location.reload()}
+              disabled={isResettingCache}
+              onClick={() => void handleOpenSafeModeNoAutoPreview()}
               className="min-h-[44px] px-4"
             >
-              รีเฟรชหน้าเว็บ
+              เปิดแบบไม่โหลดพรีวิวอัตโนมัติ
             </Button>
           </div>
         )}
@@ -1983,6 +2102,7 @@ export function EditorView() {
         onBackupToDrive={handleBackupCurrentProjectToDrive}
         driveBackingUp={driveBackingUp}
         driveBackupStage={driveBackupStage}
+        onReplayTour={() => setTourOpen(true)}
       />
       )}
 
@@ -1990,7 +2110,7 @@ export function EditorView() {
       {/* Full-Viewport Premiere Pro-Style Desktop Workspace (lg: and up)   */}
       {/* ================================================================= */}
       {isDesktopViewport !== false && (
-      <div className="hidden lg:flex lg:flex-col h-screen w-screen overflow-hidden bg-[#0f1115] text-slate-100">
+      <div className="hidden lg:flex lg:flex-col h-screen w-screen overflow-hidden bg-[#080B11] text-slate-100">
         {/* Hidden quick upload input for Easy Mode & empty preview button */}
         <input
           ref={desktopQuickUploadRef}
@@ -2006,17 +2126,18 @@ export function EditorView() {
           className="hidden"
         />
 
-        {/* Compact Top NLE Header Bar (h-11) */}
-        <header className="h-11 px-3 border-b border-[#242933] bg-[#12151b] flex items-center justify-between gap-2 shrink-0">
+        {/* Compact Top NLE Header Bar (h-11 — Midnight Ice Glass) */}
+        <header className="h-11 px-3 border-b border-white/[0.08] bg-[#0D111A]/85 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0">
           {/* Left: Menu Drawer Button + Editable Project Name + Undo/Redo + Auto-Save Pill */}
           <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
+              data-tour="more-menu"
               onClick={() => setDesktopMenuOpen(true)}
-              className="h-7 px-2.5 rounded-md border border-[#2a303c] bg-[#1a1e27] hover:bg-[#232936] text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="h-7 px-2.5 rounded-md border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <Menu className="h-3.5 w-3.5 text-cyan-400" />
-              <span>เมนู</span>
+              <Menu className="h-3.5 w-3.5 text-sky-300" />
+              <span>เมนู ⋯</span>
             </button>
 
             <input
@@ -2189,7 +2310,8 @@ export function EditorView() {
             <Button
               type="button"
               size="sm"
-              className="h-7 px-3 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 text-white"
+              data-tour="export-btn"
+              className="h-7 px-3 text-xs font-semibold bg-sky-300/20 hover:bg-sky-300/30 border border-sky-300/45 text-sky-100"
               disabled={sortedShots.length === 0}
               onClick={() => {
                 setIsPlaying(false);
@@ -2293,6 +2415,9 @@ export function EditorView() {
                 bgmTracks={activeProject.bgmTracks}
                 currentTimeSec={currentTimeSec}
                 totalVideoDurationSec={totalTimelineDurationSec}
+                hasSpeedAdjustedShots={sortedShots.some(
+                  (s) => Math.abs(getShotSpeed(s) - 1) >= 0.01
+                )}
                 premiereDesktop
                 requestedTab={requestedInspectorTab}
                 enabledToolTabs={workspacePrefs.enabledToolTabs}
@@ -2310,13 +2435,14 @@ export function EditorView() {
                 onUpdateBgmTrack={handleUpdateBgmTrack}
                 onDeleteBgmTrack={handleDeleteBgmTrack}
                 onSwitchTrackCategory={handleSwitchTrackCategory}
+                onShowToast={showEditorToast}
               />
             </div>
           )}
         </div>
 
         {/* Lower Workspace: Pro Multi-Track Timeline OR Storyboard */}
-        <div className="flex-1 min-h-0 overflow-hidden">
+        <div data-tour="timeline-v1" className="flex-1 min-h-0 overflow-hidden">
           {editorMode === "timeline" ? (
             <TimelinePanel
               project={activeProject}
@@ -2529,10 +2655,23 @@ export function EditorView() {
                         handleResetPreview();
                       }}
                     >
-                      <RefreshCw className="h-3 w-3 text-cyan-400" />
+                      <RefreshCw className="h-3 w-3 text-sky-300" />
                       รีเซ็ตพรีวิว
                     </Button>
                   </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="w-full h-7 text-[11px] border border-sky-300/30 bg-sky-300/10 hover:bg-sky-300/20 text-sky-200"
+                    onClick={() => {
+                      setDesktopMenuOpen(false);
+                      setTourOpen(true);
+                    }}
+                  >
+                    <HelpCircle className="h-3 w-3 text-sky-300" />
+                    ดูวิธีใช้งาน (Spotlight Tour)
+                  </Button>
                 </div>
 
                 {!pwaHintDismissed && (
@@ -2620,6 +2759,9 @@ export function EditorView() {
         onApplyAllSeams={handleApplyTransitionToAllSeams}
         onPreviewSeam={handlePreviewSeam}
       />
+
+      <SpotlightTour open={tourOpen} onClose={() => setTourOpen(false)} />
+      <MicroHintPill hint={activeMicroHint} onDismiss={handleDismissMicroHint} />
 
       {driveToast && (
         <div

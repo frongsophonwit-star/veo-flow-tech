@@ -26,6 +26,7 @@ import {
   computeTimelineLayout,
   formatDurationShort,
   formatTimecode,
+  getShotSpeed,
   pixelToTime,
 } from "@/lib/video/media-helpers";
 import {
@@ -492,9 +493,16 @@ export function MobileTimeline({
                       }
                     />
                     <div className="relative z-10 h-full px-3.5 py-1.5 flex flex-col justify-between">
-                      <span className="text-[11px] font-bold text-white truncate leading-tight">
-                        #{it.index + 1} {it.shot.title}
-                      </span>
+                      <div className="flex items-center justify-between gap-1 min-w-0">
+                        <span className="text-[11px] font-bold text-white truncate leading-tight">
+                          #{it.index + 1} {it.shot.title}
+                        </span>
+                        {Math.abs(getShotSpeed(it.shot) - 1) >= 0.01 && (
+                          <span className="rounded bg-amber-500/90 px-1 py-0.2 text-[9px] font-mono font-bold text-slate-950 shrink-0 leading-tight">
+                            {getShotSpeed(it.shot)}x
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[10px] font-mono text-slate-200 leading-tight">
                         {formatDurationShort(it.effectiveDurationSec)}
                       </span>

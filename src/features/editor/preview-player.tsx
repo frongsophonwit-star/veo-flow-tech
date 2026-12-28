@@ -396,6 +396,9 @@ export function PreviewPlayer({
       const videoEl = videoRef.current;
       const item = activeItemRef.current;
       if (!videoEl || !item || item.shot.mediaType === "image") return;
+      if (videoEl.readyState < 2) {
+        setVideoFrameReady(false);
+      }
       if (videoEl.readyState < 2 || (!isPlayingRef.current && videoEl.currentTime <= 0.01)) {
         try {
           if (videoEl.readyState >= 1) {
@@ -975,6 +978,11 @@ export function PreviewPlayer({
         poster={fallbackPosterSrc}
         onLoadedData={() => setVideoFrameReady(true)}
         onPlaying={() => setVideoFrameReady(true)}
+        onTimeUpdate={() => {
+          if (videoRef.current && videoRef.current.readyState >= 2) {
+            setVideoFrameReady(true);
+          }
+        }}
         style={{
           ...videoVisualStyle,
           opacity:
@@ -995,6 +1003,13 @@ export function PreviewPlayer({
           style={{ opacity: flashWhiteOpacity }}
         />
       )}
+      {hideVideoTrack && (
+        <div className="pointer-events-none absolute inset-0 z-[6] flex items-center justify-center p-4 bg-black/55">
+          <span className="rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2 text-xs font-medium text-slate-200 text-center shadow-lg">
+            ซ่อนแทร็กวิดีโอ (V1) อยู่ — แตะรูปตาเพื่อแสดงภาพ
+          </span>
+        </div>
+      )}
     </>
   );
 
@@ -1003,7 +1018,10 @@ export function PreviewPlayer({
   // =========================================================================
   if (premiereDesktop) {
     return (
-      <div className="h-full flex flex-col bg-[#161920] overflow-hidden">
+      <div
+        data-tour="preview-player"
+        className="h-full flex flex-col bg-[#0F141E] overflow-hidden"
+      >
         <audio ref={voiceAudioRef} preload="auto" className="hidden" />
 
         {/* Panel Header */}
@@ -1066,20 +1084,28 @@ export function PreviewPlayer({
                 )}
               </>
             ) : (
-              <div className="text-center p-6 space-y-2.5">
-                <Film className="h-8 w-8 text-slate-600 mx-auto" />
-                <p className="text-xs font-medium text-slate-400">
-                  ยังไม่มีช็อตวิดีโอในไทม์ไลน์
-                </p>
+              <div className="text-center p-5 space-y-3.5 max-w-sm">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-white">
+                    เริ่มตัดต่อใน 3 ขั้นตอน
+                  </p>
+                  <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400 flex-wrap">
+                    <span className="text-sky-300 font-semibold">1. เพิ่มคลิปหรือรูป</span>
+                    <span>→</span>
+                    <span>2. ใส่เสียง/ข้อความ</span>
+                    <span>→</span>
+                    <span>3. ส่งออก MP4</span>
+                  </div>
+                </div>
                 {onQuickAddClip ? (
                   <Button
                     type="button"
                     size="sm"
-                    className="h-8 px-3 text-xs bg-cyan-600 hover:bg-cyan-500 text-white"
+                    className="h-9 px-4 text-xs font-semibold bg-sky-300/20 hover:bg-sky-300/30 border border-sky-300/45 text-sky-100"
                     onClick={onQuickAddClip}
                   >
                     <Plus className="h-3.5 w-3.5" />
-                    + เพิ่มคลิปวิดีโอ
+                    เพิ่มคลิปหรือรูป
                   </Button>
                 ) : (
                   <p className="text-[11px] text-slate-500">
@@ -1192,8 +1218,9 @@ export function PreviewPlayer({
   // =========================================================================
   return (
     <div
+      data-tour="preview-player"
       className={cn(
-        "border-slate-800/90 bg-slate-900/75 overflow-hidden flex flex-col",
+        "border-white/[0.08] bg-[#0F141E]/90 overflow-hidden flex flex-col",
         compactMobile ? "border-b rounded-none" : "rounded-xl border"
       )}
     >
@@ -1255,24 +1282,32 @@ export function PreviewPlayer({
               </div>
             </>
           ) : (
-            <div className="text-center p-4 space-y-2">
-              <Film className="h-7 w-7 text-slate-600 mx-auto" />
-              <p className="text-xs sm:text-sm font-medium text-slate-400">
-                ยังไม่มีช็อตวิดีโอสำหรับพรีวิว
-              </p>
+            <div className="text-center p-4 space-y-3 max-w-xs">
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-white">
+                  เริ่มตัดต่อใน 3 ขั้นตอน
+                </p>
+                <div className="flex items-center justify-center gap-1 text-[10px] sm:text-[11px] text-slate-400 flex-wrap">
+                  <span className="text-sky-300 font-semibold">1. เพิ่มคลิปหรือรูป</span>
+                  <span>→</span>
+                  <span>2. ใส่เสียง/ข้อความ</span>
+                  <span>→</span>
+                  <span>3. ส่งออก MP4</span>
+                </div>
+              </div>
               {onQuickAddClip ? (
                 <Button
                   type="button"
                   size="sm"
-                  className="h-9 px-3.5 text-xs bg-blue-600 hover:bg-blue-500 text-white"
+                  className="min-h-[40px] px-4 text-xs font-semibold bg-sky-300/20 hover:bg-sky-300/30 border border-sky-300/45 text-sky-100"
                   onClick={onQuickAddClip}
                 >
                   <Plus className="h-4 w-4" />
-                  + เพิ่มคลิปวิดีโอ
+                  เพิ่มคลิปหรือรูป
                 </Button>
               ) : (
                 <p className="text-[11px] text-slate-500">
-                  แตะ &ldquo;+ เพิ่มคลิป&rdquo; ด้านล่างเพื่อเริ่มตัดต่อ
+                  แตะ &ldquo;+ คลิป&rdquo; ด้านล่างเพื่อเริ่มตัดต่อ
                 </p>
               )}
             </div>

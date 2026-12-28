@@ -17,8 +17,10 @@ import {
   Film,
   FolderOpen,
   HardDrive,
+  HelpCircle,
   Menu,
   Mic,
+  MoreHorizontal,
   Music,
   Play,
   Plus,
@@ -98,6 +100,7 @@ import {
   TrimSpeedPanel,
 } from "./editor-tool-panels";
 import { VoiceoverExtrasPanel } from "./voiceover-extras-panel";
+import { TouchRangeSlider } from "./touch-range-slider";
 
 export type MobileDockTool =
   | "trim"
@@ -188,6 +191,7 @@ interface MobileEditorShellProps {
   onBackupToDrive?: () => void;
   driveBackingUp?: boolean;
   driveBackupStage?: string;
+  onReplayTour?: () => void;
 }
 
 const SHEET_TITLE_MAP: Record<MobileDockTool, string> = {
@@ -314,15 +318,20 @@ export function MobileEditorShell({
   onBackupToDrive,
   driveBackingUp = false,
   driveBackupStage = "",
+  onReplayTour,
 }: MobileEditorShellProps) {
   const { t } = useLanguage();
   const { user } = useAuth();
   const isOwner = user?.role === "owner";
   const visibleNavItems = React.useMemo(
     () =>
-      NAV_ITEMS.filter(
-        (item) => isOwner || (item.href !== "/models" && item.href !== "/settings")
-      ),
+      NAV_ITEMS.filter((item) => {
+        if (item.href === "/audio" || item.href === "/motion") return false;
+        if (!isOwner && (item.href === "/models" || item.href === "/settings")) {
+          return false;
+        }
+        return true;
+      }),
     [isOwner]
   );
 
@@ -1003,14 +1012,14 @@ export function MobileEditorShell({
         className="hidden"
       />
 
-      {/* 1. Slim 48px Mobile Top Bar */}
-      <header className="sticky top-0 z-30 h-12 border-b border-slate-800/90 bg-[#070B14]/95 backdrop-blur-md px-2.5 flex items-center justify-between gap-2">
+      {/* 1. Slim 48px Mobile Top Bar (Midnight Ice 3-Group Layout) */}
+      <header className="sticky top-0 z-30 h-12 border-b border-white/[0.08] bg-[#0D111A]/85 backdrop-blur-xl px-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
             onClick={() => setMenuOpen(true)}
             aria-label="เปิดเมนูนำทางและโปรเจกต์"
-            className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-300 hover:bg-slate-800/70 shrink-0 cursor-pointer"
+            className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-300 hover:bg-white/[0.06] shrink-0 cursor-pointer"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -1046,45 +1055,20 @@ export function MobileEditorShell({
 
           <button
             type="button"
-            onClick={() =>
-              onToggleAspectRatio(project.aspectRatio === "16:9" ? "9:16" : "16:9")
-            }
-            title="แตะเพื่อสลับสัดส่วนภาพ 16:9 / 9:16"
-            className="h-8 px-1.5 rounded-md border border-slate-700 bg-slate-900 text-[10px] font-mono font-semibold text-blue-300 cursor-pointer"
+            data-tour="more-menu"
+            onClick={() => setMenuOpen(true)}
+            aria-label="ตัวเลือกเพิ่มเติม"
+            title="ตัวเลือกเพิ่มเติม (Drive / AI / ตั้งค่า / วิธีใช้งาน)"
+            className="h-8 w-8 rounded-md border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.08] text-slate-200 flex items-center justify-center cursor-pointer"
           >
-            {project.aspectRatio}
+            <MoreHorizontal className="h-4 w-4 text-sky-300" />
           </button>
-
-          {workspacePrefs.enabledToolTabs.aiAssist && (
-            <button
-              type="button"
-              onClick={() => handleOpenToolSheet("ai")}
-              aria-label="ผู้ช่วย AI"
-              title="ผู้ช่วย AI ตัดแต่ง & เจนภาพ"
-              className={cn(
-                "h-8 w-8 rounded-md border flex items-center justify-center cursor-pointer transition-colors",
-                activeSheet === "ai"
-                  ? "border-cyan-400 bg-cyan-600/25 text-cyan-200"
-                  : "border-slate-700 bg-slate-900 text-cyan-300 hover:bg-slate-800"
-              )}
-            >
-              <Sparkles className="h-4 w-4" />
-            </button>
-          )}
-
-          <LayoutCustomizerPopover
-            prefs={workspacePrefs}
-            compact
-            onSetUiMode={onSetUiMode}
-            onUpdatePrefs={onUpdateWorkspacePrefs}
-            onToggleToolTab={onToggleToolTab}
-            onResetPrefs={onResetWorkspacePrefs}
-          />
 
           <Button
             type="button"
             size="sm"
-            className="h-8 px-2.5 text-xs font-semibold"
+            data-tour="export-btn"
+            className="h-8 px-2.5 text-xs font-semibold bg-sky-300/20 hover:bg-sky-300/30 border border-sky-300/45 text-sky-100"
             disabled={sortedShots.length === 0}
             onClick={onOpenExport}
           >
@@ -1129,7 +1113,7 @@ export function MobileEditorShell({
       )}
 
       {/* 3. Mobile Track Area: Compact Toggle (การ์ด | ไทม์ไลน์) + Multi-Track Pro Timeline OR Reorderable Cards */}
-      <section className="px-3 pt-3 space-y-2.5 flex-1">
+      <section data-tour="timeline-v1" className="px-3 pt-3 space-y-2.5 flex-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-xs font-semibold text-slate-300 shrink-0">
@@ -1513,6 +1497,7 @@ export function MobileEditorShell({
                   selectedShot={selectedShot}
                   shotIndex={selectedShotIndex}
                   shotTimelineStartSec={selectedShotTimelineStartSec}
+                  currentTimeSec={currentTimeSec}
                   onSeekPreview={onTimeChange}
                   onUpdateShot={onUpdateShot}
                   onSplitShot={(shotId) => {
@@ -1522,6 +1507,7 @@ export function MobileEditorShell({
                       onSplitShot(shotId);
                     }
                   }}
+                  onShowToast={showDockToast}
                 />
               )}
               {activeSheet === "audio" && (
@@ -1802,17 +1788,17 @@ export function MobileEditorShell({
                           {selectedShot.muted ? "ปิดเสียงอยู่" : formatThaiVolumeLabel(selectedShot.volume)}
                         </button>
                       </div>
-                      <input
-                        type="range"
-                        aria-label="ระดับเสียงต้นฉบับของคลิป"
+                      <TouchRangeSlider
+                        ariaLabel="ระดับเสียงต้นฉบับของคลิป"
                         min={0}
                         max={1}
                         step={0.05}
+                        showSteppers
                         disabled={selectedShot.muted}
                         value={selectedShot.volume}
-                        onChange={(e) =>
+                        onCommit={(val) =>
                           onUpdateShot(selectedShot.id, {
-                            volume: parseFloat(e.target.value),
+                            volume: val,
                             muted: false,
                           })
                         }
@@ -1847,16 +1833,16 @@ export function MobileEditorShell({
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      <input
-                        type="range"
-                        aria-label="ระดับเสียงพากย์"
+                      <TouchRangeSlider
+                        ariaLabel="ระดับเสียงพากย์"
                         min={0}
                         max={1.5}
                         step={0.05}
+                        showSteppers
                         value={selectedShot.voiceVolume ?? 1}
-                        onChange={(e) =>
+                        onCommit={(val) =>
                           onUpdateShot(selectedShot.id, {
-                            voiceVolume: parseFloat(e.target.value),
+                            voiceVolume: val,
                           })
                         }
                         className="w-full accent-blue-400"
@@ -1870,6 +1856,9 @@ export function MobileEditorShell({
                     bgmTracks={project.bgmTracks}
                     currentTimeSec={currentTimeSec}
                     totalVideoDurationSec={totalVideoDurationSec}
+                    hasSpeedAdjustedShots={sortedShots.some(
+                      (s) => Math.abs((s.speed ?? 1) - 1) >= 0.01
+                    )}
                     focusedTrackId={focusedBgmTrackId}
                     panelMode="mixer"
                     autoDucking={Boolean(project.autoDucking)}
@@ -1879,6 +1868,7 @@ export function MobileEditorShell({
                     onUpdateBgmTrack={onUpdateBgmTrack}
                     onDeleteBgmTrack={onDeleteBgmTrack}
                     onSwitchTrackCategory={onSwitchTrackCategory}
+                    onShowToast={showDockToast}
                   />
                 </div>
               )}
@@ -2093,6 +2083,7 @@ export function MobileEditorShell({
                 <button
                   key={tool.id}
                   type="button"
+                  data-tour={tool.id === "audio" ? "audio-entry" : undefined}
                   onClick={() => {
                     if (tool.id === "audio") {
                       setActiveSheet(null);
@@ -2104,8 +2095,8 @@ export function MobileEditorShell({
                   className={cn(
                     "min-h-[44px] min-w-[62px] flex-1 rounded-lg flex flex-col items-center justify-center gap-0.5 px-1.5 shrink-0 transition-colors cursor-pointer",
                     active
-                      ? "bg-blue-600/25 text-blue-300"
-                      : "text-slate-400 active:bg-slate-800/70"
+                      ? "bg-sky-300/15 text-sky-200"
+                      : "text-slate-400 active:bg-white/[0.06]"
                   )}
                 >
                   <Icon className="h-4 w-4 shrink-0" />
@@ -2309,8 +2300,66 @@ export function MobileEditorShell({
                         onResetPreview();
                       }}
                     >
-                      <RefreshCw className="h-3 w-3 text-cyan-400" />
+                      <RefreshCw className="h-3 w-3 text-sky-300" />
                       รีเซ็ตพรีวิว
+                    </Button>
+                  )}
+                </div>
+
+                {/* Quick Pro Actions moved cleanly into Overflow Menu */}
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 px-2 text-[11px]"
+                    onClick={() => {
+                      onToggleAspectRatio(
+                        project.aspectRatio === "16:9" ? "9:16" : "16:9"
+                      );
+                    }}
+                  >
+                    สัดส่วน {project.aspectRatio}
+                  </Button>
+                  {workspacePrefs.enabledToolTabs.aiAssist && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 px-2 text-[11px] text-sky-200 border-sky-300/30"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        handleOpenToolSheet("ai");
+                      }}
+                    >
+                      <Sparkles className="h-3 w-3 text-sky-300" />
+                      ผู้ช่วย AI
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-1.5 pt-1">
+                  <LayoutCustomizerPopover
+                    prefs={workspacePrefs}
+                    compact
+                    onSetUiMode={onSetUiMode}
+                    onUpdatePrefs={onUpdateWorkspacePrefs}
+                    onToggleToolTab={onToggleToolTab}
+                    onResetPrefs={onResetWorkspacePrefs}
+                  />
+                  {onReplayTour && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="flex-1 h-8 text-[11px] border border-sky-300/30 bg-sky-300/10 text-sky-200"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onReplayTour();
+                      }}
+                    >
+                      <HelpCircle className="h-3.5 w-3.5 text-sky-300" />
+                      ดูวิธีใช้งาน
                     </Button>
                   )}
                 </div>

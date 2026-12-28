@@ -1,47 +1,60 @@
 @import "tailwindcss";
 
 :root {
-  --background: #070b14;
+  --background: #080b11;
   --foreground: #f1f5f9;
-  --surface: #0f172a;
-  --surface-elevated: #162033;
-  --border: #1e293b;
-  --accent: #3b82f6;
+  --surface: #0f141e;
+  --surface-elevated: #141b28;
+  --border: rgba(255, 255, 255, 0.08);
+  --accent: #7dd3fc;
+  --color-ice-canvas: #080b11;
+  --color-ice-surface: #0f141e;
+  --color-ice-accent: #7dd3fc;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-ice-canvas: var(--color-ice-canvas);
+  --color-ice-surface: var(--color-ice-surface);
+  --color-ice-accent: var(--color-ice-accent);
   --font-sans: var(--font-inter), var(--font-noto-thai), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 * {
-  border-color: #1e293b;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 html,
 body {
-  background-color: #070b14;
+  background-color: #080b11;
   color: #f1f5f9;
   color-scheme: dark;
 }
 
-/* Subtle custom dark scrollbar */
+.ice-glass {
+  background-color: rgba(13, 17, 26, 0.82);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+/* Subtle Midnight Ice custom scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #070b14;
+  background: #080b11;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: rgba(148, 163, 184, 0.22);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: rgba(125, 211, 252, 0.35);
 }

@@ -14,7 +14,10 @@ import {
   Upload,
 } from "lucide-react";
 import { createAudioAsset, deleteAudioAsset } from "@/lib/db/database";
-import { findDuplicateAudioAsset } from "@/lib/audio/audio-utils";
+import {
+  findDuplicateAudioAsset,
+  inferAudioSourceBadgeThai,
+} from "@/lib/audio/audio-utils";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   formatDurationShort,
@@ -535,10 +538,18 @@ export function SoundCatalogBrowser({
                         )}
                       </button>
                       <div className="min-w-0">
-                        <p className="text-[11px] font-medium text-slate-100 truncate">
-                          {asset.name}
-                        </p>
-                        <p className="text-[9px] font-mono text-slate-500">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p
+                            title={asset.name}
+                            className="text-[11px] font-medium text-slate-100 truncate"
+                          >
+                            {asset.name}
+                          </p>
+                          <span className="rounded bg-slate-800/90 border border-slate-700 px-1.5 py-0.2 text-[9px] font-medium text-cyan-300 shrink-0">
+                            {inferAudioSourceBadgeThai(asset)}
+                          </span>
+                        </div>
+                        <p className="text-[9px] font-mono text-slate-400">
                           {asset.category.toUpperCase()} ·{" "}
                           {formatDurationShort(asset.durationSec)}
                         </p>

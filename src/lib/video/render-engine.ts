@@ -32,6 +32,7 @@ import {
   isTrackSilencedByMixer,
   type EditorAudioMixerState,
 } from "@/lib/audio/mixer-state";
+import { buildActiveVoiceDuckingIntervals } from "@/lib/audio/audio-utils";
 import {
   buildFinalAudioMixArgs,
   buildSilentClipInputArgs,
@@ -954,7 +955,16 @@ class LocalVideoRenderEngine {
 
       // Step 3: Collect voiceovers + BGM/SFX tracks to mix
       const overlays: AudioOverlayMixSpec[] = [];
-      const voiceDuckIntervals: VoiceDuckingInterval[] = [];
+      const voiceDuckIntervals: VoiceDuckingInterval[] =
+        buildActiveVoiceDuckingIntervals({
+          items: timelineItems.map((item, i) => ({
+            shot: item.shot,
+            timelineStartSec: adjustedStarts[i] ?? item.timelineStartSec,
+            effectiveDurationSec: item.effectiveDurationSec,
+          })),
+          audioMixer,
+          audioDurations,
+        });
 
       const voiceSilenced = isTrackSilencedByMixer("a1Voice", audioMixer);
       for (let i = 0; i < timelineItems.length; i++) {
@@ -972,12 +982,6 @@ class LocalVideoRenderEngine {
         await ffmpeg.writeFile(fileName, await fetchFile(blob), { signal });
 
         const voiceStartSec = shotStartSec + Math.max(0, shot.voiceOffsetSec);
-        const voiceDurSec =
-          audioDurations?.get(shot.voiceAssetId) || item.effectiveDurationSec;
-        voiceDuckIntervals.push({
-          startSec: voiceStartSec,
-          endSec: voiceStartSec + Math.max(0.2, voiceDurSec),
-        });
 
         overlays.push({
           fileName,

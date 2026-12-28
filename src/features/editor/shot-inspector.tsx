@@ -36,6 +36,7 @@ interface ShotInspectorProps {
   bgmTracks: EditorTrackAudio[];
   currentTimeSec?: number;
   totalVideoDurationSec?: number;
+  hasSpeedAdjustedShots?: boolean;
   premiereDesktop?: boolean;
   requestedTab?: InspectorTab | null;
   enabledToolTabs?: EnabledToolTabs;
@@ -58,6 +59,7 @@ interface ShotInspectorProps {
     track: EditorTrackAudio,
     nextCategory: AudioAssetCategory
   ) => void;
+  onShowToast?: (msg: string) => void;
 }
 
 const INSPECTOR_TABS: {
@@ -78,6 +80,7 @@ export function ShotInspector({
   bgmTracks,
   currentTimeSec = 0,
   totalVideoDurationSec = 0,
+  hasSpeedAdjustedShots = false,
   premiereDesktop = false,
   requestedTab = null,
   enabledToolTabs,
@@ -91,6 +94,7 @@ export function ShotInspector({
   onUpdateBgmTrack,
   onDeleteBgmTrack,
   onSwitchTrackCategory,
+  onShowToast,
 }: ShotInspectorProps) {
   const [activeTab, setActiveTab] = React.useState<InspectorTab>("trim");
   const [audioSubTab, setAudioSubTab] = React.useState<"shot" | "bgm">("shot");
@@ -197,9 +201,11 @@ export function ShotInspector({
           <TrimSpeedPanel
             selectedShot={selectedShot}
             shotIndex={shotIndex}
+            currentTimeSec={currentTimeSec}
             includeTransition={enabledToolTabs ? enabledToolTabs.transitions : true}
             onUpdateShot={onUpdateShot}
             onSplitShot={onSplitShot}
+            onShowToast={onShowToast}
           />
         )}
 
@@ -254,6 +260,7 @@ export function ShotInspector({
                 bgmTracks={bgmTracks}
                 currentTimeSec={currentTimeSec}
                 totalVideoDurationSec={totalVideoDurationSec}
+                hasSpeedAdjustedShots={hasSpeedAdjustedShots}
                 autoDucking={autoDucking}
                 duckingLevel={duckingLevel}
                 onUpdateAutoDucking={onUpdateAutoDucking}
@@ -261,6 +268,7 @@ export function ShotInspector({
                 onUpdateBgmTrack={onUpdateBgmTrack}
                 onDeleteBgmTrack={onDeleteBgmTrack}
                 onSwitchTrackCategory={onSwitchTrackCategory}
+                onShowToast={onShowToast}
               />
             )}
           </div>
